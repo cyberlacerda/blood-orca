@@ -1,0 +1,60 @@
+namespace dolphin
+
+test "undo stack push/pop" {
+    let xs: Vec<UndoAction> = []
+    let xs2 = push_undo(xs, undo_action(.Mkdir, "", "/tmp/a"))
+    let p = pop_undo(xs2)
+    match p {
+        (rest, item) => {
+            assert rest.len() == 0
+            match item {
+                .Some(a) => { assert a.to_path == "/tmp/a" }
+                .None => { assert false }
+            }
+        }
+    }
+}
+
+test "undo/redo mkdir and rename and copy" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test } {
+        // mkdir
+        let mk = make_dir("/u/a")
+        assert mk.ok == true
+        let a = undo_action(.Mkdir, "", "/u/a")
+        let u1 = apply_undo_action(a)
+        assert u1.ok == true
+        let ex1 = std.sys.Fs.exists("/u/a")?
+        assert ex1 == false
+        let r1 = apply_redo_action(a)
+        assert r1.ok == true
+        let ex2 = std.sys.Fs.exists("/u/a")?
+        assert ex2 == true
+
+        // rename/move
+        std.sys.write_text("/u/a/f.txt", "x")?
+        let mv = rename_path("/u/a/f.txt", "/u/a/g.txt")
+        assert mv.ok == true
+        let act = undo_action(.Rename, "/u/a/f.txt", "/u/a/g.txt")
+        let u2 = apply_undo_action(act)
+        assert u2.ok == true
+        let ex_old = std.sys.Fs.exists("/u/a/f.txt")?
+        let ex_new = std.sys.Fs.exists("/u/a/g.txt")?
+        assert ex_old == true
+        assert ex_new == false
+        let r2 = apply_redo_action(act)
+        assert r2.ok == true
+
+        // copy undo/redo
+        let cp = copy_any("/u/a/g.txt", "/u/a/h.txt")
+        assert cp.ok == true
+        let ca = undo_action(.Copy, "/u/a/g.txt", "/u/a/h.txt")
+        let u3 = apply_undo_action(ca)
+        assert u3.ok == true
+        let ex_h = std.sys.Fs.exists("/u/a/h.txt")?
+        assert ex_h == false
+        let r3 = apply_redo_action(ca)
+        assert r3.ok == true
+        let ex_h2 = std.sys.Fs.exists("/u/a/h.txt")?
+        assert ex_h2 == true
+    }
+}

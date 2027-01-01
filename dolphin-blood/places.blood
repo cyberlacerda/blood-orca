@@ -1,0 +1,128 @@
+namespace dolphin
+
+/// A place/bookmark entry (Dolphin sidebar).
+pub struct Place {
+    pub name: str,
+    pub path: str,
+    pub icon: str,
+}
+
+pub fn place(move name: str, move path: str, move icon: str) -> Place {
+    Place { name: name, path: path, icon: icon }
+}
+
+pub fn clone_place(p: view Place) -> Place {
+    Place { name: p.name.clone(), path: p.path.clone(), icon: p.icon.clone() }
+}
+
+/// Default places (no KDE-specific KIO places).
+pub fn default_places(home: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    out.push(place("Pasta Pessoal", home.clone(), "home"))
+    out.push(place("Área de Trabalho", join_path(home.clone(), "Desktop"), "desktop"))
+    out.push(place("Documentos", join_path(home.clone(), "Documents"), "documents"))
+    out.push(place("Downloads", join_path(home.clone(), "Downloads"), "downloads"))
+    out.push(place("Músicas", join_path(home.clone(), "Music"), "music"))
+    out.push(place("Imagens", join_path(home.clone(), "Pictures"), "pictures"))
+    out.push(place("Vídeos", join_path(home.clone(), "Videos"), "videos"))
+    out.push(place("Lixeira", join_path(join_path(join_path(home.clone(), ".local"), "share"), "Trash/files"), "trash"))
+    out.push(place("Raiz", "/", "root"))
+    out
+}
+
+/// Resolve home directory from env, fallback "/".
+pub fn home_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(v) => {
+            if v.is_empty() { "/" } else { normalize_path(v) }
+        }
+        .None => "/",
+    }
+}
+
+/// Load custom places from config file (~/.config/dolphin-blood/places).
+/// Format per line: path OR name<TAB>path. Lines starting with # ignored.
+pub fn load_custom_places() -> Vec<Place> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Place> = []
+    let home = home_dir()
+    let cfg = join_path(join_path(join_path(home, ".config"), "dolphin-blood"), "places")
+    let r = try std.sys.Fs.read(cfg)
+    match r {
+        .Err(_) => { return out }
+        .Ok(bytes) => {
+            let txt = try std.text.from_utf8(bytes)
+            match txt {
+                .Err(_) => { return out }
+                .Ok(t) => {
+                    let start: u64 = 0
+                    let n = t.len()
+                    loop (start: u64 = 0) {
+                        if start >= n { break out }
+                        let end = loop (end: u64 = start) {
+                            if end >= n { break end }
+                            if t.byte(end) == 10u8 { break end }
+                            continue(end + 1)
+                        }
+                        let line = if end > start {
+                            let s = t[start..end].clone()
+                            if s.len() > 0 && s.byte(s.len() - 1) == 13u8 { s[0..(s.len()-1)].clone() } else { s }
+                        } else { "" }
+                        if !line.is_empty() && !line.starts_with("#") {
+                            // split by tab
+                            let tabpos: u64 = 0
+                            let found = false
+                            let i: u64 = 0
+                            loop (i: u64 = 0, found: bool = false, tabpos: u64 = 0) {
+                                if i >= line.len() { break (found, tabpos) }
+                                if line.byte(i) == 9u8 { break (true, i) }
+                                continue(i + 1, found, tabpos)
+                            }
+                            let fp = match (found, tabpos) { (f, p) => (f, p) }
+                            let has_tab = match fp { (f, _) => f }
+                            let tp = match fp { (_, p) => p }
+                            if has_tab {
+                                let name = line[0..tp].clone()
+                                let path = line[(tp + 1)..line.len()].clone()
+                                if !path.is_empty() {
+                                    let nm = if name.is_empty() { display_name(path.clone()) } else { name }
+                                    out.push(place(nm, normalize_path(path), "bookmark"))
+                                }
+                            } else {
+                                let path = normalize_path(line.clone())
+                                out.push(place(display_name(path.clone()), path, "bookmark"))
+                            }
+                        }
+                        if end >= n { break out }
+                        continue(end + 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn save_custom_places(places: view Vec<Place>) -> OpResult needs { std.sys.Env, std.sys.Fs } {
+    let home = home_dir()
+    let dir = join_path(join_path(home, ".config"), "dolphin-blood")
+    let mk = make_dir(dir.clone())
+    if !mk.ok { return mk }
+    let cfg = join_path(dir, "places")
+    let out = ""
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= places.len() { break }
+        match places.get_view(i) {
+            .Some(p) => {
+                if p.icon == "bookmark" {
+                    out.push(p.name.clone())
+                    out.push("\t")
+                    out.push(p.path.clone())
+                    out.push("\n")
+                }
+            }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+    write_text_file(cfg, out)
+}

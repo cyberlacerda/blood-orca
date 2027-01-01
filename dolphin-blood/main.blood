@@ -1,0 +1,680 @@
+namespace dolphin
+
+/// List a directory from the real filesystem (basic Dolphin view).
+pub fn list_dir(path: str, show_hidden: bool) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = normalize_path(path)
+    let listed = std.sys.Fs.list(base)?
+    let out: Vec<Entry> = []
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= listed.len() { break }
+        match listed.get_view(i) {
+            .Some(ent) => {
+                let name = ent.name.clone()
+                let hidden = ent.hidden || is_hidden_name(name)
+                if !show_hidden && hidden {
+                    continue(i + 1)
+                }
+                let full = join_path(base.clone(), name.clone())
+                let kind = kind_from_fs(ent.kind)
+                let size: u64 = 0
+                let modified_ns: i64 = 0
+                let st = try std.sys.Fs.stat(full)
+                match st {
+                    .Ok(sv) => {
+                        size = sv.len
+                        modified_ns = sv.modified.ns
+                    }
+                    .Err(_) => {}
+                }
+                let e = Entry {
+                    name: name,
+                    path: full,
+                    kind: kind,
+                    size: size,
+                    modified_ns: modified_ns,
+                    hidden: hidden,
+                }
+                out.push(e)
+            }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+    out
+}
+
+/// Render entries as plain text.
+pub fn render_listing(entries: view Vec<Entry>, long: bool) -> str {
+    let out = ""
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= entries.len() { break out }
+        match entries.get_view(i) {
+            .Some(e) => {
+                if long {
+                    out.push(kind_label(e.kind))
+                    out.push("\t")
+                    if entry_is_dir(e) {
+                        out.push("-")
+                    } else {
+                        out.push(format_size(e.size))
+                    }
+                    out.push("\t")
+                    out.push(e.name)
+                    if entry_is_dir(e) {
+                        out.push("/")
+                    }
+                    out.push("\n")
+                } else {
+                    out.push(e.name)
+                    if entry_is_dir(e) {
+                        out.push("/")
+                    }
+                    out.push("\n")
+                }
+            }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+}
+
+fn help_text() -> str {
+    let s = "dolphin-blood - gerenciador de arquivos em Blood (núcleo estilo Dolphin)\n"
+    s.push("\n")
+    s.push("Uso:\n")
+    s.push("  dolphin ls [CAMINHO] [opções]       Lista diretório (CLI)\n")
+    s.push("  dolphin info CAMINHO                Mostra propriedades\n")
+    s.push("  dolphin places                      Lista locais padrão\n")
+    s.push("  dolphin mkdir CAMINHO...            Cria pasta(s) (recursivo)\n")
+    s.push("  dolphin touch CAMINHO...            Cria arquivo(s) vazio(s)\n")
+    s.push("  dolphin cat CAMINHO                 Mostra conteúdo de texto\n")
+    s.push("  dolphin cp [-f] ORIGEM... DESTINO   Copia arquivo(s)/pasta(s) (-f sobrescreve)\n")
+    s.push("  dolphin mv [-f] ORIGEM... DESTINO   Move/renomeia (-f sobrescreve)\n")
+    s.push("  dolphin rename ORIGEM NOVO_NOME     Renomeia dentro da pasta\n")
+    s.push("  dolphin ln -s ALVO LINK             Cria link simbólico\n")
+    s.push("  dolphin chmod OCTAL CAMINHO         Altera permissões (ex: 755)\n")
+    s.push("  dolphin rm [--permanent] CAMINHO... Move para a Lixeira (padrão) ou remove\n")
+    s.push("  dolphin trash CAMINHO...            Move para a lixeira\n")
+    s.push("  dolphin trash-list                  Lista lixeira\n")
+    s.push("  dolphin trash-restore NOME...       Restaura item(ns) da lixeira\n")
+    s.push("  dolphin trash-delete NOME...        Exclui item(ns) da lixeira permanentemente\n")
+    s.push("  dolphin trash-empty                 Esvazia lixeira\n")
+    s.push("  dolphin search [CAMINHO] QUERY      Busca por nome (recursiva)\n")
+    s.push("  dolphin open CAMINHO                Abre com xdg-open\n")
+    s.push("  dolphin readlink CAMINHO            Mostra destino de link simbólico\n")
+    s.push("  dolphin duplicate CAMINHO           Duplica arquivo/pasta\n")
+    s.push("  dolphin bookmark-add CAMINHO [NOME] Adiciona local/favorito\n")
+    s.push("  dolphin bookmark-rm CAMINHO         Remove local/favorito\n")
+    s.push("  dolphin --version                   Mostra versão\n")
+    s.push("\n")
+    s.push("Opções de listagem:\n")
+    s.push("  -a, --all                 Mostrar ocultos\n")
+    s.push("  -l, --long                Detalhes (tipo/tamanho/nome)\n")
+    s.push("  -r, --reverse             Ordem reversa\n")
+    s.push("  --sort=NAME               name|size|modified|type\n")
+    s.push("  --filter=TEXTO            Filtrar por nome\n")
+    s.push("  -h, --help                Ajuda\n")
+    s.push("\n")
+    s.push("GUI: use o app gráfico Dolphin Blood (Rust+Qt6) para a interface visual estilo Dolphin.\n")
+    s
+}
+
+fn print_op(r: OpResult) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if r.ok {
+        std.sys.Stdio.write_out(r.message)?
+        std.sys.Stdio.write_out("\n")?
+        0
+    } else {
+        std.sys.Stdio.eprintln(r.message)
+        1
+    }
+}
+
+fn cmd_ls(args: view Vec<str>, start: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let path = "."
+    let show_hidden = false
+    let long = false
+    let sort_key: SortKey = .Name
+    let ascending = true
+    let filter = ""
+
+    let i: u64 = start
+    loop (i: u64 = start, path: str = path, show_hidden: bool = show_hidden, long: bool = long, sort_key: SortKey = sort_key, ascending: bool = ascending, filter: str = filter) {
+        if i >= args.len() {
+            let entries = list_dir(path, show_hidden)?
+            let filtered = filter_entries(entries, filter, show_hidden)
+            let sorted = sort_entries(move filtered, sort_key, ascending, true)
+            let text = render_listing(sorted, long)
+            std.sys.Stdio.write_out(text)?
+            return 0
+        }
+        let a = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+        if a == "--all" || a == "-a" {
+            continue(i + 1, path, true, long, sort_key, ascending, filter)
+        } else if a == "--long" || a == "-l" {
+            continue(i + 1, path, show_hidden, true, sort_key, ascending, filter)
+        } else if a == "--reverse" || a == "-r" {
+            continue(i + 1, path, show_hidden, long, sort_key, false, filter)
+        } else if a.starts_with("--sort=") {
+            let val = a[7..a.len()]
+            continue(i + 1, path, show_hidden, long, parse_sort_key(val.clone()), ascending, filter)
+        } else if a.starts_with("--filter=") {
+            let val = a[9..a.len()]
+            continue(i + 1, path, show_hidden, long, sort_key, ascending, val.clone())
+        } else if a == "--help" || a == "-h" {
+            std.sys.Stdio.write_out(help_text())?
+            return 0
+        } else if !a.starts_with("-") {
+            continue(i + 1, a, show_hidden, long, sort_key, ascending, filter)
+        }
+        continue(i + 1, path, show_hidden, long, sort_key, ascending, filter)
+    }
+}
+
+fn cmd_info(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let r = info_text_detailed(path)
+    match r {
+        .Err(e) => print_op(e)?,
+        .Ok(text) => {
+            std.sys.Stdio.write_out(text)?
+            0
+        }
+    }
+}
+
+fn abs_like(p: str) -> str needs { std.sys.Env } {
+    let home = home_dir()
+    let e = expand_tilde(p, home)
+    let n = normalize_path(e)
+    if is_absolute_path(n) { return n }
+    match std.sys.Env.var("PWD") {
+        .Some(pwd) => {
+            if pwd.is_empty() { return n }
+            let joined = join_path(normalize_path(pwd), n)
+            return normalize_path(joined)
+        }
+        .None => { return n }
+    }
+}
+
+fn cmd_places() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let home = home_dir()
+    let ps = default_places(home.clone())
+    let custom = load_custom_places()
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= custom.len() { break }
+        match custom.get_view(i) {
+            .Some(p) => { ps.push(clone_place(p)) }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+    let out = ""
+    let j: u64 = 0
+    loop (j: u64 = 0) {
+        if j >= ps.len() { break }
+        match ps.get_view(j) {
+            .Some(p) => {
+                out.push(p.name)
+                out.push("\t")
+                out.push(p.path)
+                out.push("\t")
+                out.push(p.icon)
+                out.push("\n")
+            }
+            .None => {}
+        }
+        continue(j + 1)
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.write_out(help_text())?
+        return 0
+    }
+
+    let first = match args.get_cloned(0) { .Some(v) => v, .None => "" }
+
+    if first == "--help" || first == "-h" || first == "help" {
+        std.sys.Stdio.write_out(help_text())?
+        return 0
+    }
+    if first == "--version" || first == "-V" || first == "version" {
+        std.sys.Stdio.write_out("dolphin-blood 0.3.0\n")?
+        return 0
+    }
+    if first == "ls" {
+        return cmd_ls(args, 1)?
+    }
+    if first == "places" {
+        return cmd_places()?
+    }
+    if first == "info" || first == "stat" {
+        let p = match args.get_cloned(1) { .Some(v) => v, .None => "." }
+        return cmd_info(p)?
+    }
+    if first == "mkdir" {
+        let res = loop (i: u64 = 1, code: u8 = 0, any: bool = false) {
+            if i >= args.len() {
+                if !any { std.sys.Stdio.eprintln("mkdir: informe o caminho"); break 2u8 }
+                break code
+            }
+            let a = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            if a.is_empty() || a == "-p" || a == "--parents" {
+                continue(i + 1, code, any)
+            }
+            if a.starts_with("-") {
+                let msg = "mkdir: opção não suportada: "
+                msg.push(a)
+                std.sys.Stdio.eprintln(msg)
+                return 2
+            }
+            let rc = print_op(make_dir(a))?
+            let nc = if rc == 0 { code } else { 1u8 }
+            continue(i + 1, nc, true)
+        }
+        return res
+    }
+    if first == "touch" {
+        let res = loop (i: u64 = 1, code: u8 = 0, any: bool = false) {
+            if i >= args.len() {
+                if !any { std.sys.Stdio.eprintln("touch: informe o caminho"); break 2u8 }
+                break code
+            }
+            let p = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            if p.is_empty() { continue(i + 1, code, any) }
+            let exists = try std.sys.Fs.exists(p.clone())
+            let do_write = match exists { .Ok(v) => !v, .Err(_) => true }
+            if do_write {
+                let rc = print_op(write_text_file(p, ""))?
+                let nc = if rc == 0 { code } else { 1u8 }
+                continue(i + 1, nc, true)
+            } else {
+                std.sys.Stdio.write_out(p)?
+                std.sys.Stdio.write_out("\n")?
+                continue(i + 1, code, true)
+            }
+        }
+        return res
+    }
+    if first == "cat" {
+        let p = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        if p.is_empty() { std.sys.Stdio.eprintln("cat: informe o caminho"); return 2 }
+        let r = read_text_file(p)
+        match r {
+            .Ok(text) => { std.sys.Stdio.write_out(text)?; return 0 }
+            .Err(e) => { return print_op(e)? }
+        }
+    }
+    if first == "cp" {
+        let srcs: Vec<str> = []
+        let force = loop (i: u64 = 1, force: bool = false) {
+            if i >= args.len() { break force }
+            let a = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            if a == "-f" || a == "--force" {
+                continue(i + 1, true)
+            } else if !a.is_empty() {
+                srcs.push(a)
+                continue(i + 1, force)
+            }
+            continue(i + 1, force)
+        }
+        if srcs.len() < 2 {
+            std.sys.Stdio.eprintln("cp: uso: dolphin cp [-f] ORIGEM... DESTINO")
+            return 2
+        }
+        let dest = match srcs.get_cloned(srcs.len() - 1) { .Some(v) => v, .None => "" }
+        let st = try std.sys.Fs.stat(dest.clone())
+        let dest_is_dir = match st { .Ok(info) => match info.kind { .Dir => true, _ => false }, .Err(_) => false }
+        if srcs.len() > 2 && !dest_is_dir {
+            std.sys.Stdio.eprintln("cp: destino deve ser uma pasta quando há múltiplas origens")
+            return 2
+        }
+        let final_code = loop (j: u64 = 0, code: u8 = 0) {
+            if j + 1 >= srcs.len() { break code }
+            let src = match srcs.get_cloned(j) { .Some(v) => v, .None => "" }
+            let r = if dest_is_dir {
+                let dest_path = dest_path_for(src.clone(), dest.clone())
+                let exists = try std.sys.Fs.exists(dest_path.clone())
+                let ex = match exists { .Ok(v) => v, .Err(_) => false }
+                if ex && !force { op_err("cp: destino já existe (use -f para sobrescrever)") } else { copy_into_exact(src.clone(), dest.clone()) }
+            } else {
+                let exists = try std.sys.Fs.exists(dest.clone())
+                let ex = match exists { .Ok(v) => v, .Err(_) => false }
+                if ex && !force { op_err("cp: destino já existe (use -f para sobrescrever)") } else { copy_any(src.clone(), dest.clone()) }
+            }
+            let rc = print_op(r)?
+            let nc = if rc == 0 { code } else { 1u8 }
+            continue(j + 1, nc)
+        }
+        return final_code
+    }
+    if first == "mv" {
+        let srcs: Vec<str> = []
+        let force = loop (i: u64 = 1, force: bool = false) {
+            if i >= args.len() { break force }
+            let a = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            if a == "-f" || a == "--force" {
+                continue(i + 1, true)
+            } else if !a.is_empty() {
+                srcs.push(a)
+                continue(i + 1, force)
+            }
+            continue(i + 1, force)
+        }
+        if srcs.len() < 2 {
+            std.sys.Stdio.eprintln("mv: uso: dolphin mv [-f] ORIGEM... DESTINO")
+            return 2
+        }
+        let dest = match srcs.get_cloned(srcs.len() - 1) { .Some(v) => v, .None => "" }
+        let st = try std.sys.Fs.stat(dest.clone())
+        let dest_is_dir = match st { .Ok(info) => match info.kind { .Dir => true, _ => false }, .Err(_) => false }
+        if srcs.len() > 2 && !dest_is_dir {
+            std.sys.Stdio.eprintln("mv: destino deve ser uma pasta quando há múltiplas origens")
+            return 2
+        }
+        let final_code = loop (j: u64 = 0, code: u8 = 0) {
+            if j + 1 >= srcs.len() { break code }
+            let src = match srcs.get_cloned(j) { .Some(v) => v, .None => "" }
+            let r = if dest_is_dir {
+                let dest_path = dest_path_for(src.clone(), dest.clone())
+                let exists = try std.sys.Fs.exists(dest_path.clone())
+                let ex = match exists { .Ok(v) => v, .Err(_) => false }
+                if ex && !force { op_err("mv: destino já existe (use -f para sobrescrever)") } else { move_into_exact(src.clone(), dest.clone()) }
+            } else {
+                let exists = try std.sys.Fs.exists(dest.clone())
+                let ex = match exists { .Ok(v) => v, .Err(_) => false }
+                if ex && !force { op_err("mv: destino já existe (use -f para sobrescrever)") } else { move_path(src.clone(), dest.clone()) }
+            }
+            let rc = print_op(r)?
+            let nc = if rc == 0 { code } else { 1u8 }
+            continue(j + 1, nc)
+        }
+        return final_code
+    }
+    if first == "rm" {
+        // default: trash. --permanent to really delete
+        let arg1 = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        let permanent = arg1 == "--permanent" || arg1 == "-P"
+        let start: u64 = if permanent { 2 } else { 1 }
+        let res = loop (i: u64 = start, code: u8 = 0, any: bool = false) {
+            if i >= args.len() {
+                if !any { std.sys.Stdio.eprintln("rm: informe o caminho"); break 2u8 }
+                break code
+            }
+            let p = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            if p.is_empty() { continue(i + 1, code, any) }
+            let rc = if permanent {
+                print_op(remove_any(p))?
+            } else {
+                print_op(trash_put(p))?
+            }
+            let nc = if rc == 0 { code } else { 1u8 }
+            continue(i + 1, nc, true)
+        }
+        return res
+    }
+    if first == "trash" {
+        let res = loop (i: u64 = 1, code: u8 = 0, any: bool = false) {
+            if i >= args.len() {
+                if !any { std.sys.Stdio.eprintln("trash: informe o caminho"); break 2u8 }
+                break code
+            }
+            let p = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            if p.is_empty() { continue(i + 1, code, any) }
+            let rc = print_op(trash_put(p))?
+            let nc = if rc == 0 { code } else { 1u8 }
+            continue(i + 1, nc, true)
+        }
+        return res
+    }
+    if first == "trash-list" {
+        let base = trash_base_dir()
+        let items = trash_list_at(base)?
+        let out = ""
+        let i: u64 = 0
+        loop (i: u64 = 0) {
+            if i >= items.len() { break }
+            match items.get_view(i) {
+                .Some(it) => {
+                    out.push(it.name)
+                    out.push("\t")
+                    out.push(it.orig_path)
+                    out.push("\t")
+                    out.push(it.deleted_at)
+                    out.push("\n")
+                }
+                .None => {}
+            }
+            continue(i + 1)
+        }
+        std.sys.Stdio.write_out(out)?
+        return 0
+    }
+    if first == "trash-restore" {
+        let base = trash_base_dir()
+        let res = loop (i: u64 = 1, code: u8 = 0, any: bool = false) {
+            if i >= args.len() {
+                if !any { std.sys.Stdio.eprintln("trash-restore: informe o nome do item"); break 2u8 }
+                break code
+            }
+            let name = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            if name.is_empty() { continue(i + 1, code, any) }
+            let rc = print_op(trash_restore_at(base.clone(), name))?
+            let nc = if rc == 0 { code } else { 1u8 }
+            continue(i + 1, nc, true)
+        }
+        return res
+    }
+    if first == "trash-delete" {
+        let base = trash_base_dir()
+        let res = loop (i: u64 = 1, code: u8 = 0, any: bool = false) {
+            if i >= args.len() {
+                if !any { std.sys.Stdio.eprintln("trash-delete: informe o nome do item"); break 2u8 }
+                break code
+            }
+            let name = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            if name.is_empty() { continue(i + 1, code, any) }
+            let rc = print_op(trash_delete_at(base.clone(), name))?
+            let nc = if rc == 0 { code } else { 1u8 }
+            continue(i + 1, nc, true)
+        }
+        return res
+    }
+    if first == "trash-empty" {
+        let base = trash_base_dir()
+        return print_op(trash_empty_at(base))?
+    }
+    if first == "search" {
+        let a1 = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        let a2 = match args.get_cloned(2) { .Some(v) => v, .None => "" }
+        if a1.is_empty() {
+            std.sys.Stdio.eprintln("search: uso: dolphin search [CAMINHO] QUERY")
+            return 2
+        }
+        if a2.is_empty() {
+            return cmd_search(".", a1)?
+        }
+        return cmd_search(a1, a2)?
+    }
+    if first == "ln" {
+        let a1 = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        let a2 = match args.get_cloned(2) { .Some(v) => v, .None => "" }
+        let a3 = match args.get_cloned(3) { .Some(v) => v, .None => "" }
+        if a1 == "-s" {
+            if a2.is_empty() || a3.is_empty() { std.sys.Stdio.eprintln("ln: uso: dolphin ln -s ALVO LINK"); return 2 }
+            return print_op(make_symlink(a2, a3))?
+        }
+        std.sys.Stdio.eprintln("ln: uso: dolphin ln -s ALVO LINK")
+        return 2
+    }
+    if first == "open" {
+        let p = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        if p.is_empty() { std.sys.Stdio.eprintln("open: informe o caminho"); return 2 }
+        let cmd = std.sys.command("xdg-open")
+        cmd.args.push(p)
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        let code: u8 = try { std.sys.Process.run(cmd)?; 0u8 } catch {
+            std.sys.IoError { .. } => 1u8,
+            std.sys.Nonzero { .. } => 2u8,
+        }
+        return if code == 0u8 { 0 } else { 1 }
+    }
+    if first == "chmod" {
+        let mode_s = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        let p = match args.get_cloned(2) { .Some(v) => v, .None => "" }
+        if mode_s.is_empty() || p.is_empty() { std.sys.Stdio.eprintln("chmod: uso: dolphin chmod OCTAL CAMINHO"); return 2 }
+        let m = parse_mode_octal(mode_s)
+        match m {
+            .Some(v) => return print_op(chmod_octal(p, v))?,
+            .None => { std.sys.Stdio.eprintln("chmod: modo octal inválido (ex: 755)"); return 2 }
+        }
+    }
+    if first == "rename" {
+        let src = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        let new_name = match args.get_cloned(2) { .Some(v) => v, .None => "" }
+        if src.is_empty() || new_name.is_empty() { std.sys.Stdio.eprintln("rename: uso: dolphin rename ORIGEM NOVO_NOME"); return 2 }
+        let parent = match parent_path(src.clone()) {
+            .Some(p) => p,
+            .None => ".",
+        }
+        let dest = join_path(parent, new_name)
+        let ex = try std.sys.Fs.exists(dest.clone())
+        let exists = match ex { .Ok(v) => v, .Err(_) => false }
+        if exists && normalize_path(dest.clone()) != normalize_path(src.clone()) {
+            std.sys.Stdio.eprintln("rename: destino já existe")
+            return 1
+        }
+        return print_op(rename_path(src, dest))?
+    }
+    if first == "duplicate" {
+        let p = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        if p.is_empty() { std.sys.Stdio.eprintln("duplicate: informe o caminho"); return 2 }
+        return print_op(duplicate_path(p))?
+    }
+    if first == "bookmark-add" {
+        let p = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        let name = match args.get_cloned(2) { .Some(v) => v, .None => "" }
+        if p.is_empty() { std.sys.Stdio.eprintln("bookmark-add: informe o caminho"); return 2 }
+        let abs = abs_like(p)
+        let nm = if name.is_empty() { display_name(abs.clone()) } else { name }
+        let pls = load_custom_places()
+        // replace if exists
+        let out: Vec<Place> = []
+        let replaced = loop (i: u64 = 0, replaced: bool = false) {
+            if i >= pls.len() { break replaced }
+            match pls.get_view(i) {
+                .Some(pl) => {
+                    let existing = abs_like(pl.path.clone())
+                    if existing == abs {
+                        out.push(place(nm.clone(), abs.clone(), "bookmark"))
+                        continue(i + 1, true)
+                    } else {
+                        out.push(clone_place(pl))
+                        continue(i + 1, replaced)
+                    }
+                }
+                .None => {}
+            }
+            continue(i + 1, replaced)
+        }
+        if !replaced {
+            out.push(place(nm, abs.clone(), "bookmark"))
+        }
+        let r = save_custom_places(out)
+        if r.ok { return print_op(op_ok("Favorito salvo"))? }
+        return print_op(r)?
+    }
+    if first == "bookmark-rm" {
+        let p = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        if p.is_empty() { std.sys.Stdio.eprintln("bookmark-rm: informe o caminho"); return 2 }
+        let abs = abs_like(p)
+        let pls = load_custom_places()
+        let out: Vec<Place> = []
+        let was_removed = loop (i: u64 = 0, removed: bool = false) {
+            if i >= pls.len() { break removed }
+            match pls.get_view(i) {
+                .Some(pl) => {
+                    let existing = abs_like(pl.path.clone())
+                    if existing == abs {
+                        continue(i + 1, true)
+                    } else {
+                        out.push(clone_place(pl))
+                        continue(i + 1, removed)
+                    }
+                }
+                .None => {}
+            }
+            continue(i + 1, removed)
+        }
+        let r = save_custom_places(out)
+        if r.ok {
+            if was_removed { return print_op(op_ok("Favorito removido"))? }
+            return print_op(op_err("Favorito não encontrado"))?
+        }
+        return print_op(r)?
+    }
+    if first == "readlink" {
+        let p = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        if p.is_empty() { std.sys.Stdio.eprintln("readlink: informe o caminho"); return 2 }
+        let r = read_link(p)
+        match r {
+            .Ok(target) => { std.sys.Stdio.write_out(target)?; std.sys.Stdio.write_out("\n")?; return 0 }
+            .Err(e) => { return print_op(e)? }
+        }
+    }
+
+    // default behavior: list
+    let looks_like_ls_flag = first == "-l" || first == "--long" || first == "-a" || first == "--all" || first == "-r" || first == "--reverse" || first.starts_with("--sort=") || first.starts_with("--filter=")
+    if looks_like_ls_flag {
+        return cmd_ls(args, 0)?
+    }
+
+    let looks_like_path = first.contains("/") || first == "." || first == ".." || !first.starts_with("-")
+    if looks_like_path {
+        return cmd_ls(args, 0)?
+    }
+
+    return cmd_ls(args, 0)?
+}
+
+test "history navigation" {
+    let h = history_new("/home")
+    let h2 = history_go(h, "/home/marcell")
+    let h3 = history_go(h2, "/home/marcell/Documents")
+    assert history_current(h3) == "/home/marcell/Documents"
+    assert history_can_back(h3) == true
+    let h4 = history_back(h3)
+    assert history_current(h4) == "/home/marcell"
+    let h5 = history_forward(h4)
+    assert history_current(h5) == "/home/marcell/Documents"
+}
+
+fn cmd_search(root: str, query: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let r = search_dir(root, query, 200, 8)?
+    let out = ""
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= r.len() { break }
+        match r.get_view(i) {
+            .Some(it) => {
+                out.push(kind_label(it.kind))
+                out.push("\t")
+                out.push(it.path)
+                out.push("\n")
+            }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

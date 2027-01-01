@@ -1,0 +1,241 @@
+namespace dolphin
+
+/// Normalize a filesystem path (basic).
+/// Keeps "." and relative paths; trims a trailing slash except "/".
+pub fn normalize_path(p: str) -> str {
+    if p.is_empty() {
+        return "."
+    }
+    let s = p.clone()
+    if s == "." {
+        return "."
+    }
+    if s.len() > 1 && s.ends_with("/") {
+        let end = s.len() - 1
+        let slice = s[0..end]
+        return slice.clone()
+    }
+    s
+}
+
+/// Expand leading ~ to home dir (basic).
+pub fn expand_tilde(p: str, home: str) -> str {
+    if p == "~" { return home.clone() }
+    if p.starts_with("~/") {
+        let rest = p[2..p.len()]
+        return join_path(home, rest.clone())
+    }
+    p.clone()
+}
+
+/// True when path is absolute (Unix).
+pub fn is_absolute_path(p: str) -> bool {
+    if p.is_empty() { return false }
+    p.byte(0) == 47u8
+}
+
+fn last_slash(s: str) -> Option<u64> {
+    let i: u64 = 0
+    let last: u64 = 0
+    let found = false
+    loop (i: u64 = 0, last: u64 = 0, found: bool = false) {
+        if i >= s.len() {
+            if found { return .Some(last) }
+            return .None
+        }
+        let b = s.byte(i)
+        if b == 47u8 {
+            continue(i + 1, i, true)
+        }
+        continue(i + 1, last, found)
+    }
+}
+
+/// Parent path, or None at filesystem root / for ".".
+pub fn parent_path(p: str) -> Option<str> {
+    let n = normalize_path(p)
+    if n == "/" || n == "." {
+        return .None
+    }
+    match last_slash(n) {
+        .Some(idx) => {
+            if idx == 0 {
+                .Some("/")
+            } else {
+                let slice = n[0..idx]
+                .Some(slice.clone())
+            }
+        }
+        .None => { .None }
+    }
+}
+
+/// Join base path and child name.
+pub fn join_path(base: str, name: str) -> str {
+    let b = normalize_path(base)
+    if b == "/" {
+        let out = "/"
+        out.push(name)
+        return out
+    }
+    if b == "." {
+        return name.clone()
+    }
+    let out = b
+    out.push("/")
+    out.push(name)
+    out
+}
+
+/// Basename of a path.
+pub fn basename(p: str) -> str {
+    let n = normalize_path(p)
+    if n == "/" {
+        return "/"
+    }
+    match last_slash(n) {
+        .Some(idx) => {
+            let start = idx + 1
+            if start >= n.len() { return "/" }
+            let slice = n[start..n.len()]
+            slice.clone()
+        }
+        .None => { n }
+    }
+}
+
+/// File extension (without dot), or empty string.
+pub fn extension(name: str) -> str {
+    let i: u64 = 0
+    let last_dot: u64 = 0
+    let found = false
+    loop (i: u64 = 0, last_dot: u64 = 0, found: bool = false) {
+        if i >= name.len() {
+            if !found || last_dot == 0 || last_dot + 1 >= name.len() { return "" }
+            let slice = name[(last_dot + 1)..name.len()]
+            return slice.clone()
+        }
+        let b = name.byte(i)
+        if b == 46u8 {
+            continue(i + 1, i, true)
+        }
+        continue(i + 1, last_dot, found)
+    }
+}
+
+/// Name without final extension.
+pub fn stem(name: str) -> str {
+    let i: u64 = 0
+    let last_dot: u64 = 0
+    let found = false
+    loop (i: u64 = 0, last_dot: u64 = 0, found: bool = false) {
+        if i >= name.len() {
+            if !found || last_dot == 0 { return name.clone() }
+            let slice = name[0..last_dot]
+            return slice.clone()
+        }
+        let b = name.byte(i)
+        if b == 46u8 {
+            continue(i + 1, i, true)
+        }
+        continue(i + 1, last_dot, found)
+    }
+}
+
+/// Whether a name is hidden (Unix dotfile convention, like Dolphin).
+pub fn is_hidden_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    name.byte(0) == 46u8
+}
+
+/// Human-readable size (basic).
+pub fn format_size(bytes: u64) -> str {
+    if bytes < 1024 {
+        let s = ""
+        std.text.push_u64(mut s, bytes)
+        s.push(" B")
+        return s
+    }
+    if bytes < 1024 * 1024 {
+        let kib = bytes / 1024
+        let s = ""
+        std.text.push_u64(mut s, kib)
+        s.push(" KiB")
+        return s
+    }
+    if bytes < 1024 * 1024 * 1024 {
+        let mib = bytes / (1024 * 1024)
+        let s = ""
+        std.text.push_u64(mut s, mib)
+        s.push(" MiB")
+        return s
+    }
+    let gib = bytes / (1024 * 1024 * 1024)
+    let s = ""
+    std.text.push_u64(mut s, gib)
+    s.push(" GiB")
+    s
+}
+
+/// Display name for a path in breadcrumb/title.
+pub fn display_name(p: str) -> str {
+    let n = normalize_path(p)
+    if n == "/" { return "/" }
+    if n == "." { return "." }
+    basename(n)
+}
+
+test "path normalize" {
+    assert normalize_path("") == "."
+    assert normalize_path(".") == "."
+    assert normalize_path("/") == "/"
+    assert normalize_path("/home/marcell/") == "/home/marcell"
+    assert normalize_path("home") == "home"
+}
+
+test "path parent" {
+    match parent_path("/home/marcell/Documents") {
+        .Some(v) => { assert v == "/home/marcell" }
+        .None => { assert false }
+    }
+    match parent_path("/home") {
+        .Some(v) => { assert v == "/" }
+        .None => { assert false }
+    }
+    match parent_path("/") {
+        .None => { assert true }
+        .Some(_) => { assert false }
+    }
+    match parent_path(".") {
+        .None => { assert true }
+        .Some(_) => { assert false }
+    }
+}
+
+test "path join basename" {
+    assert join_path("/home/marcell", "Documents") == "/home/marcell/Documents"
+    assert join_path("/", "home") == "/home"
+    assert join_path(".", "foo") == "foo"
+    assert basename("/home/marcell/Documents") == "Documents"
+    assert basename("/") == "/"
+    assert basename("foo.txt") == "foo.txt"
+}
+
+test "path ext stem hidden" {
+    assert extension("photo.png") == "png"
+    assert extension(".bashrc") == ""
+    assert extension("README") == ""
+    assert extension("archive.tar.gz") == "gz"
+    assert stem("photo.png") == "photo"
+    assert stem(".bashrc") == ".bashrc"
+    assert stem("archive.tar.gz") == "archive.tar"
+    assert is_hidden_name(".bashrc") == true
+    assert is_hidden_name("main.blood") == false
+}
+
+test "format_size values" {
+    assert format_size(0) == "0 B"
+    assert format_size(512) == "512 B"
+    assert format_size(2048) == "2 KiB"
+    assert format_size(5 * 1024 * 1024) == "5 MiB"
+}

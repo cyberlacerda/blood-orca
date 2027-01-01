@@ -1,0 +1,77 @@
+namespace dolphin
+
+/// Pure navigation history (Dolphin back/forward).
+pub struct History {
+    pub items: Vec<str>,
+    pub index: u64,
+}
+
+pub fn history_new(start: str) -> History {
+    let items: Vec<str> = []
+    items.push(start.clone())
+    History { items: items, index: 0 }
+}
+
+pub fn history_current(h: view History) -> str {
+    match h.items.get_cloned(h.index) {
+        .Some(p) => p,
+        .None => "/",
+    }
+}
+
+pub fn history_can_back(h: view History) -> bool {
+    h.index > 0
+}
+
+pub fn history_can_forward(h: view History) -> bool {
+    h.index + 1 < h.items.len()
+}
+
+pub fn history_go(h: view History, path: str) -> History {
+    let items: Vec<str> = []
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i > h.index { break }
+        if i >= h.items.len() { break }
+        match h.items.get_cloned(i) {
+            .Some(p) => { items.push(p) }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+    items.push(path.clone())
+    let new_index = if items.len() == 0 { 0 } else { items.len() - 1 }
+    History { items: items, index: new_index }
+}
+
+pub fn history_back(h: view History) -> History {
+    let items = history_clone_items(h.items)
+    if h.index == 0 {
+        History { items: items, index: h.index }
+    } else {
+        History { items: items, index: h.index - 1 }
+    }
+}
+
+pub fn history_forward(h: view History) -> History {
+    let items = history_clone_items(h.items)
+    if h.index + 1 >= h.items.len() {
+        History { items: items, index: h.index }
+    } else {
+        History { items: items, index: h.index + 1 }
+    }
+}
+
+fn history_clone_items(xs: view Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= xs.len() { break }
+        match xs.get_cloned(i) {
+            .Some(s) => { out.push(s) }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+    out
+}

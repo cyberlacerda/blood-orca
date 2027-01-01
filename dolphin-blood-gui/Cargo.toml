@@ -1,0 +1,11 @@
+[package]
+name = "blood-orca-gui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Blood Orca file manager GUI (Rust + Qt6), Dolphin-inspired"
+
+[dependencies]
+
+[build-dependencies]
+cc = "1"

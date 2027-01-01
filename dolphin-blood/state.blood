@@ -1,0 +1,307 @@
+namespace dolphin
+
+/// View mode (Dolphin: icons / compact / details).
+@derive(std.Eq, Copy)
+pub enum ViewMode { Icons, Compact, Details }
+
+pub fn view_mode_name(m: ViewMode) -> str {
+    match m {
+        .Icons => "icons",
+        .Compact => "compact",
+        .Details => "details",
+    }
+}
+
+pub fn parse_view_mode(s: str) -> ViewMode {
+    if s == "compact" { return .Compact }
+    if s == "details" || s == "list" { return .Details }
+    .Icons
+}
+
+/// Clipboard mode.
+@derive(std.Eq, Copy)
+pub enum ClipMode { Copy, Cut }
+
+/// Clipboard state.
+pub struct Clipboard {
+    pub mode: ClipMode,
+    pub paths: Vec<str>,
+}
+
+pub fn clipboard_empty() -> Clipboard {
+    Clipboard { mode: .Copy, paths: [] }
+}
+
+pub fn clipboard_set(mode: ClipMode, move paths: Vec<str>) -> Clipboard {
+    Clipboard { mode: mode, paths: paths }
+}
+
+pub fn clipboard_is_empty(c: view Clipboard) -> bool {
+    c.paths.len() == 0
+}
+
+fn clone_vec_str(xs: view Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= xs.len() { break out }
+        match xs.get_cloned(i) {
+            .Some(s) => { out.push(s) }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn clone_history(h: view History) -> History {
+    History { items: clone_vec_str(h.items), index: h.index }
+}
+
+/// A single browser tab.
+pub struct Tab {
+    pub path: str,
+    pub history: History,
+    pub view_mode: ViewMode,
+    pub sort_key: SortKey,
+    pub sort_asc: bool,
+    pub dirs_first: bool,
+    pub show_hidden: bool,
+    pub filter: str,
+    pub selected: Vec<str>,
+    pub cursor: u64,
+    pub scroll: u64,
+}
+
+pub fn tab_new(path: str) -> Tab {
+    let p = normalize_path(path)
+    Tab {
+        path: p.clone(),
+        history: history_new(p),
+        view_mode: .Details,
+        sort_key: .Name,
+        sort_asc: true,
+        dirs_first: true,
+        show_hidden: false,
+        filter: "",
+        selected: [],
+        cursor: 0,
+        scroll: 0,
+    }
+}
+
+pub fn clone_tab(t: view Tab) -> Tab {
+    Tab {
+        path: t.path.clone(),
+        history: clone_history(t.history),
+        view_mode: t.view_mode,
+        sort_key: t.sort_key,
+        sort_asc: t.sort_asc,
+        dirs_first: t.dirs_first,
+        show_hidden: t.show_hidden,
+        filter: t.filter.clone(),
+        selected: clone_vec_str(t.selected),
+        cursor: t.cursor,
+        scroll: t.scroll,
+    }
+}
+
+pub fn tab_can_back(t: view Tab) -> bool {
+    history_can_back(t.history)
+}
+
+pub fn tab_can_forward(t: view Tab) -> bool {
+    history_can_forward(t.history)
+}
+
+pub fn tab_go(move t: Tab, path: str) -> Tab {
+    let p = normalize_path(path)
+    t.history = history_go(t.history, p.clone())
+    t.path = p
+    t.selected = []
+    t.cursor = 0
+    t.scroll = 0
+    t.filter = ""
+    t
+}
+
+pub fn tab_back(move t: Tab) -> Tab {
+    if !history_can_back(t.history) { return t }
+    t.history = history_back(t.history)
+    t.path = history_current(t.history)
+    t.selected = []
+    t.cursor = 0
+    t.scroll = 0
+    t
+}
+
+pub fn tab_forward(move t: Tab) -> Tab {
+    if !history_can_forward(t.history) { return t }
+    t.history = history_forward(t.history)
+    t.path = history_current(t.history)
+    t.selected = []
+    t.cursor = 0
+    t.scroll = 0
+    t
+}
+
+pub fn tab_up(move t: Tab) -> Tab {
+    match parent_path(t.path.clone()) {
+        .Some(p) => { tab_go(move t, p) }
+        .None => { t }
+    }
+}
+
+pub fn tab_set_filter(move t: Tab, move filter: str) -> Tab {
+    t.filter = filter
+    t.cursor = 0
+    t.scroll = 0
+    t
+}
+
+pub fn tab_toggle_hidden(move t: Tab) -> Tab {
+    t.show_hidden = !t.show_hidden
+    t.cursor = 0
+    t
+}
+
+pub fn tab_set_sort(move t: Tab, key: SortKey) -> Tab {
+    if t.sort_key == key {
+        t.sort_asc = !t.sort_asc
+    } else {
+        t.sort_key = key
+        t.sort_asc = true
+    }
+    t
+}
+
+pub fn tab_set_view(move t: Tab, mode: ViewMode) -> Tab {
+    t.view_mode = mode
+    t
+}
+
+/// Whole app state.
+pub struct AppState {
+    pub tabs: Vec<Tab>,
+    pub active: u64,
+    pub clipboard: Clipboard,
+    pub show_places: bool,
+    pub message: str,
+    pub message_is_error: bool,
+    pub running: bool,
+    pub undo_stack: Vec<UndoAction>,
+    pub redo_stack: Vec<UndoAction>,
+}
+
+pub fn app_new(start_path: str) -> AppState {
+    let tabs: Vec<Tab> = []
+    tabs.push(tab_new(start_path))
+    AppState {
+        tabs: tabs,
+        active: 0,
+        clipboard: clipboard_empty(),
+        show_places: true,
+        message: "",
+        message_is_error: false,
+        running: true,
+        undo_stack: [],
+        redo_stack: [],
+    }
+}
+
+pub fn app_active_path(a: view AppState) -> str {
+    match a.tabs.get_view(a.active) {
+        .Some(t) => t.path.clone(),
+        .None => "/",
+    }
+}
+
+pub fn app_set_message(move a: AppState, move msg: str, is_error: bool) -> AppState {
+    a.message = msg
+    a.message_is_error = is_error
+    a
+}
+
+pub fn app_clear_message(move a: AppState) -> AppState {
+    a.message = ""
+    a.message_is_error = false
+    a
+}
+
+pub fn app_replace_active(move a: AppState, move t: Tab) -> AppState {
+    let out: Vec<Tab> = []
+    let active = a.active
+    let total = a.tabs.len()
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= total { break }
+        if i == active {
+            out.push(t)
+            let j: u64 = i + 1
+            loop (j: u64 = j) {
+                if j >= total { break }
+                match a.tabs.get_view(j) {
+                    .Some(old) => { out.push(clone_tab(old)) }
+                    .None => {}
+                }
+                continue(j + 1)
+            }
+            break
+        } else {
+            match a.tabs.get_view(i) {
+                .Some(old) => { out.push(clone_tab(old)) }
+                .None => {}
+            }
+        }
+        continue(i + 1)
+    }
+    a.tabs = out
+    a
+}
+
+pub fn app_new_tab(move a: AppState, path: str) -> AppState {
+    a.tabs.push(tab_new(path))
+    a.active = a.tabs.len() - 1
+    a
+}
+
+pub fn app_close_tab(move a: AppState) -> AppState {
+    if a.tabs.len() <= 1 {
+        a.running = false
+        return a
+    }
+    let out: Vec<Tab> = []
+    let active = a.active
+    let total = a.tabs.len()
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= total { break }
+        if i != active {
+            match a.tabs.get_view(i) {
+                .Some(old) => { out.push(clone_tab(old)) }
+                .None => {}
+            }
+        }
+        continue(i + 1)
+    }
+    a.tabs = out
+    if a.active >= a.tabs.len() && a.tabs.len() > 0 {
+        a.active = a.tabs.len() - 1
+    }
+    a
+}
+
+pub fn app_next_tab(move a: AppState) -> AppState {
+    if a.tabs.len() == 0 { return a }
+    a.active = (a.active + 1) % a.tabs.len()
+    a
+}
+
+pub fn app_prev_tab(move a: AppState) -> AppState {
+    if a.tabs.len() == 0 { return a }
+    if a.active == 0 {
+        a.active = a.tabs.len() - 1
+    } else {
+        a.active = a.active - 1
+    }
+    a
+}

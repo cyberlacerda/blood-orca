@@ -1,0 +1,369 @@
+namespace dolphin
+
+/// Result of a file operation (user-facing).
+pub struct OpResult {
+    pub ok: bool,
+    pub message: str,
+}
+
+pub fn op_ok(move msg: str) -> OpResult {
+    OpResult { ok: true, message: msg }
+}
+
+pub fn op_err(move msg: str) -> OpResult {
+    OpResult { ok: false, message: msg }
+}
+
+fn err_text(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "não encontrado",
+        .Denied => "permissão negada",
+        .NotPermitted => "não permitido",
+        .Exists => "já existe",
+        .NotDir => "não é uma pasta",
+        .IsDir => "é uma pasta",
+        .NotEmpty => "pasta não está vazia",
+        .Invalid => "inválido",
+        .TimedOut => "tempo esgotado",
+        .BrokenPipe => "pipe quebrado",
+        .WouldBlock => "recurso ocupado",
+        .UnexpectedEof => "fim inesperado",
+        .Other { .. } => "erro de E/S",
+    }
+}
+
+fn op_fail(label: str, path: str, e: std.sys.IoError) -> OpResult {
+    let msg = ""
+    msg.push(label)
+    msg.push(": ")
+    msg.push(path)
+    msg.push(": ")
+    msg.push(err_text(e))
+    op_err(msg)
+}
+
+pub fn make_dir(path: str) -> OpResult needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path.clone())
+    match st {
+        .Ok(info) => {
+            match info.kind {
+                .Dir => { return op_ok(path.clone()) }
+                _ => { return op_err("criar pasta: já existe um arquivo com esse nome") }
+            }
+        }
+        .Err(_) => {}
+    }
+    let r = try std.sys.Fs.make_dir_all(path)
+    match r {
+        .Ok(_) => op_ok(path.clone()),
+        .Err(e) => op_fail("criar pasta", path, e),
+    }
+}
+
+pub fn remove_file(path: str) -> OpResult needs { std.sys.Fs } {
+    let r = try std.sys.Fs.remove(path)
+    match r {
+        .Ok(_) => op_ok(path.clone()),
+        .Err(e) => op_fail("remover", path, e),
+    }
+}
+
+pub fn remove_tree(path: str) -> OpResult needs { std.sys.Fs } {
+    let r = try std.sys.Fs.remove_tree(path)
+    match r {
+        .Ok(_) => op_ok(path.clone()),
+        .Err(e) => op_fail("remover", path, e),
+    }
+}
+
+pub fn is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.Fs.read_link(path)
+    match r {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+/// Remove file or directory (best effort by type).
+pub fn remove_any(path: str) -> OpResult needs { std.sys.Fs } {
+    // Never follow symlinks to directories: unlink the link itself.
+    if is_symlink(path.clone()) {
+        return remove_file(path)
+    }
+    let st = try std.sys.Fs.stat(path.clone())
+    match st {
+        .Ok(info) => match info.kind {
+            .Dir => remove_tree(path),
+            _ => remove_file(path),
+        },
+        .Err(_) => {
+            let r1 = remove_file(path.clone())
+            if r1.ok { r1 } else { remove_tree(path) }
+        }
+    }
+}
+
+pub fn rename_path(from_path: str, to_path: str) -> OpResult needs { std.sys.Fs } {
+    let r = try std.sys.Fs.rename(from_path, to_path)
+    match r {
+        .Ok(_) => op_ok(to_path.clone()),
+        .Err(e) => op_fail("renomear", from_path, e),
+    }
+}
+
+/// Move path with cross-device fallback (copy+remove).
+pub fn move_path(src: str, dest: str) -> OpResult needs { std.sys.Fs } {
+    if normalize_path(src.clone()) == normalize_path(dest.clone()) {
+        return op_err("mover: origem e destino são iguais")
+    }
+    let r = rename_path(src.clone(), dest.clone())
+    if r.ok { return r }
+    let cp = copy_any(src.clone(), dest.clone())
+    if !cp.ok { return cp }
+    let rm = remove_any(src)
+    if rm.ok { op_ok(dest.clone()) } else { op_err("mover: copiado, mas falhou ao remover origem") }
+}
+
+pub fn copy_file_path(from_path: str, to_path: str) -> OpResult needs { std.sys.Fs } {
+    // If destination exists, only overwrite regular files/symlinks (not directories).
+    let st = try std.sys.Fs.stat(to_path.clone())
+    match st {
+        .Ok(info) => {
+            match info.kind {
+                .Dir => { return op_err("copiar: destino é uma pasta existente") }
+                _ => {
+                    let _ = remove_any(to_path.clone())
+                }
+            }
+        }
+        .Err(_) => {
+            // Broken symlink or stale entry: best-effort cleanup.
+            let _ = remove_file(to_path.clone())
+        }
+    }
+    let r = try std.sys.Fs.copy_file(from_path, to_path)
+    match r {
+        .Ok(_) => op_ok(to_path.clone()),
+        .Err(e) => op_fail("copiar", from_path, e),
+    }
+}
+
+pub fn write_text_file(path: str, content: str) -> OpResult needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat(path.clone())
+    match st {
+        .Ok(info) => {
+            match info.kind {
+                .Dir => { return op_err("salvar: destino é uma pasta") }
+                _ => {}
+            }
+        }
+        .Err(_) => {}
+    }
+    let r = try std.sys.write_text(path, content)
+    match r {
+        .Ok(_) => op_ok(path.clone()),
+        .Err(e) => op_fail("salvar", path, e),
+    }
+}
+
+pub fn read_text_file(path: str) -> Result<str, OpResult> needs { std.sys.Fs } {
+    let r = try std.sys.Fs.read(path)
+    match r {
+        .Err(e) => .Err(op_fail("abrir", path, e)),
+        .Ok(bytes) => {
+            let decoded = try std.text.from_utf8(bytes)
+            match decoded {
+                .Ok(text) => .Ok(text),
+                .Err(_) => {
+                    let msg = "abrir: "
+                    msg.push(path)
+                    msg.push(": não é texto UTF-8 válido")
+                    .Err(op_err(msg))
+                }
+            }
+        }
+    }
+}
+
+/// Copy a file or directory tree to an exact destination path.
+pub fn copy_any(src: str, dest: str) -> OpResult needs { std.sys.Fs } {
+    if normalize_path(src.clone()) == normalize_path(dest.clone()) {
+        return op_err("copiar: origem e destino são iguais")
+    }
+    // Preserve symlinks (do not follow them).
+    let lr = try std.sys.Fs.read_link(src.clone())
+    match lr {
+        .Ok(target) => {
+            // Remove existing destination if it's a file/symlink; refuse dir.
+            let st_dest = try std.sys.Fs.stat(dest.clone())
+            match st_dest {
+                .Ok(info) => {
+                    match info.kind {
+                        .Dir => { return op_err("copiar: destino é uma pasta existente") }
+                        _ => { let _ = try std.sys.Fs.remove(dest.clone()); }
+                    }
+                }
+                .Err(_) => {}
+            }
+            return make_symlink(target, dest)
+        }
+        .Err(_) => {}
+    }
+    let st = try std.sys.Fs.stat(src)
+    match st {
+        .Err(e) => { return op_fail("copiar", src, e) }
+        .Ok(info) => {
+            match info.kind {
+                .Dir => { copy_dir_recursive(src, dest) }
+                .File => { copy_file_path(src, dest) }
+                .Symlink => { copy_file_path(src, dest) }
+                .Other => { copy_file_path(src, dest) }
+            }
+        }
+    }
+}
+
+fn copy_dir_recursive(src: str, dest: str) -> OpResult needs { std.sys.Fs } {
+    // Avoid copying a directory into itself.
+    let src_n = normalize_path(src.clone())
+    let dest_n = normalize_path(dest.clone())
+    let src_pref = src_n.clone()
+    src_pref.push("/")
+    if dest_n == src_n || dest_n.starts_with(src_pref) {
+        return op_err("copiar: destino está dentro da origem")
+    }
+    let st_dest = try std.sys.Fs.stat(dest.clone())
+    match st_dest {
+        .Ok(info) => {
+            match info.kind {
+                .Dir => {} // ok, merge/overwrite into existing dir
+                _ => { return op_err("copiar: destino existe e não é uma pasta") }
+            }
+        }
+        .Err(_) => {}
+    }
+    let mk = make_dir(dest.clone())
+    if !mk.ok { return mk }
+    let listed = try std.sys.Fs.list(src)
+    match listed {
+        .Err(e) => { return op_fail("listar", src, e) }
+        .Ok(entries) => {
+            let i: u64 = 0
+            loop (i: u64 = 0) {
+                if i >= entries.len() { break op_ok(dest.clone()) }
+                match entries.get_view(i) {
+                    .Some(ent) => {
+                        let child_src = join_path(src.clone(), ent.name.clone())
+                        let child_dest = join_path(dest.clone(), ent.name.clone())
+                        let r = copy_any(child_src, child_dest)
+                        if !r.ok { break r }
+                    }
+                    .None => {}
+                }
+                continue(i + 1)
+            }
+        }
+    }
+}
+
+pub fn dest_path_for(src: str, dest_dir: str) -> str {
+    let name = basename(src)
+    join_path(dest_dir, name)
+}
+
+/// Copy source into destination directory (keeps basename). Uses unique name on conflict.
+pub fn copy_into(src: str, dest_dir: str) -> OpResult needs { std.sys.Fs } {
+    let name = basename(src)
+    let safe = unique_name(dest_dir.clone(), name)
+    let dest = join_path(dest_dir, safe)
+    copy_any(src, dest)
+}
+
+/// Move into destination directory (keeps basename). Uses unique name on conflict.
+pub fn move_into(src: str, dest_dir: str) -> OpResult needs { std.sys.Fs } {
+    let name = basename(src)
+    let safe = unique_name(dest_dir.clone(), name)
+    let dest = join_path(dest_dir, safe)
+    move_path(src, dest)
+}
+
+/// Copy source into destination directory, keeping name (may overwrite existing file).
+pub fn copy_into_exact(src: str, dest_dir: str) -> OpResult needs { std.sys.Fs } {
+    let dest = dest_path_for(src, dest_dir)
+    copy_any(src, dest)
+}
+
+/// Move source into destination directory, keeping name.
+pub fn move_into_exact(src: str, dest_dir: str) -> OpResult needs { std.sys.Fs } {
+    let dest = dest_path_for(src, dest_dir)
+    move_path(src, dest)
+}
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.Fs.exists(path)
+    match r {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+fn make_copy_name(base: str, ext: str, n: u64) -> str {
+    let out = ""
+    out.push(base)
+    out.push(" (")
+    let ns = ""
+    std.text.push_u64(mut ns, n)
+    out.push(ns)
+    out.push(")")
+    if !ext.is_empty() {
+        out.push(".")
+        out.push(ext)
+    }
+    out
+}
+
+/// Make a unique non-conflicting name in dir (for "copy of..."/paste).
+pub fn unique_name(dir: str, wanted: str) -> str needs { std.sys.Fs } {
+    let candidate = wanted.clone()
+    let target = join_path(dir.clone(), candidate.clone())
+    let exists = path_exists(target)
+    if !exists { return candidate }
+
+    let base = stem(wanted.clone())
+    let ext = extension(wanted.clone())
+    let n: u64 = 1
+    loop (n: u64 = 1) {
+        let name = make_copy_name(base, ext, n)
+        let p = join_path(dir.clone(), name.clone())
+        if !path_exists(p) { break name }
+        if n > 9999 { break name }
+        continue(n + 1)
+    }
+}
+
+pub fn make_symlink(target: str, link_path: str) -> OpResult needs { std.sys.Fs } {
+    let r = try std.sys.Fs.symlink(target, link_path)
+    match r {
+        .Ok(_) => op_ok(link_path.clone()),
+        .Err(e) => op_fail("link simbólico", link_path, e),
+    }
+}
+
+pub fn read_link(path: str) -> Result<str, OpResult> needs { std.sys.Fs } {
+    let r = try std.sys.Fs.read_link(path)
+    match r {
+        .Ok(p) => .Ok(p),
+        .Err(e) => .Err(op_fail("ler link", path, e)),
+    }
+}
+
+pub fn duplicate_path(path: str) -> OpResult needs { std.sys.Fs } {
+    let parent = match parent_path(path.clone()) { .Some(p) => p, .None => "." }
+    let base = basename(path.clone())
+    let first = "Cópia de "
+    first.push(base.clone())
+    let name = unique_name(parent.clone(), first)
+    let dest = join_path(parent, name)
+    copy_any(path, dest)
+}
+

@@ -1,0 +1,267 @@
+namespace dolphin
+
+/// Build a listing for a tab (real FS).
+pub fn tab_listing(tab: view Tab) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let items = list_dir(tab.path.clone(), tab.show_hidden)?
+    let filtered = filter_entries(items, tab.filter.clone(), tab.show_hidden)
+    sort_entries(move filtered, tab.sort_key, tab.sort_asc, tab.dirs_first)
+}
+
+/// Stat a path into a displayable info string.
+pub fn info_text(path: str) -> Result<str, OpResult> needs { std.sys.Fs } {
+    let p = normalize_path(path)
+    let st = try std.sys.Fs.stat(p)
+    match st {
+        .Err(e) => .Err(op_fail("info", p, e)),
+        .Ok(info) => {
+            let out = ""
+            out.push("Nome: ")
+            out.push(display_name(p.clone()))
+            out.push("\n")
+            out.push("Caminho: ")
+            out.push(p.clone())
+            out.push("\n")
+            out.push("Tipo: ")
+            out.push(entry_kind_name(kind_from_fs(info.kind), basename(p.clone())))
+            out.push("\n")
+            out.push("Tamanho: ")
+            out.push(format_size(info.len))
+            out.push("\n")
+            let m = ""
+            std.text.push_i64(mut m, info.modified.ns)
+            out.push("Modificado(ns): ")
+            out.push(m)
+            out.push("\n")
+            .Ok(out)
+        }
+    }
+}
+
+/// Human permissions string (best effort from mode bits).
+pub fn mode_string(mode: u16, kind: EntryKind) -> str {
+    let out = match kind {
+        .Dir => "d",
+        .Symlink => "l",
+        _ => "-",
+    }
+    let m = mode
+    out.push(if (m & 256u16) != 0u16 { "r" } else { "-" })
+    out.push(if (m & 128u16) != 0u16 { "w" } else { "-" })
+    out.push(if (m & 64u16)  != 0u16 { "x" } else { "-" })
+    out.push(if (m & 32u16)  != 0u16 { "r" } else { "-" })
+    out.push(if (m & 16u16)  != 0u16 { "w" } else { "-" })
+    out.push(if (m & 8u16)   != 0u16 { "x" } else { "-" })
+    out.push(if (m & 4u16)   != 0u16 { "r" } else { "-" })
+    out.push(if (m & 2u16)   != 0u16 { "w" } else { "-" })
+    out.push(if (m & 1u16)   != 0u16 { "x" } else { "-" })
+    out
+}
+
+pub fn info_text_detailed(path: str) -> Result<str, OpResult> needs { std.sys.Fs } {
+    let p = normalize_path(path)
+    let st = try std.sys.Fs.stat(p)
+    match st {
+        .Err(e) => .Err(op_fail("info", p, e)),
+        .Ok(info) => {
+            let out = ""
+            out.push("Nome: ")
+            out.push(display_name(p.clone()))
+            out.push("\n")
+            out.push("Caminho: ")
+            out.push(p.clone())
+            out.push("\n")
+            out.push("Tipo: ")
+            out.push(entry_kind_name(kind_from_fs(info.kind), basename(p.clone())))
+            out.push("\n")
+            out.push("Tamanho: ")
+            out.push(format_size(info.len))
+            out.push(" (")
+            let raw = ""
+            std.text.push_u64(mut raw, info.len)
+            out.push(raw)
+            out.push(" bytes)\n")
+            out.push("Permissões: ")
+            out.push(mode_string(info.mode, kind_from_fs(info.kind)))
+            out.push(" (")
+            let mo = ""
+            std.text.push_u64(mut mo, (info.mode & 511u16).to_u64())
+            out.push(mo)
+            out.push(" dec)\n")
+            out.push("Modificado(ns): ")
+            let m = ""
+            std.text.push_i64(mut m, info.modified.ns)
+            out.push(m)
+            out.push("\n")
+            out.push("Alterado(ns): ")
+            let c = ""
+            std.text.push_i64(mut c, info.changed.ns)
+            out.push(c)
+            out.push("\n")
+            out.push("Links: ")
+            let nl = ""
+            std.text.push_u64(mut nl, info.nlink)
+            out.push(nl)
+            out.push("\n")
+            match info.kind {
+                .Symlink => {
+                    let rl = try std.sys.Fs.read_link(p.clone())
+                    match rl {
+                        .Ok(target) => {
+                            out.push("Destino do link: ")
+                            out.push(target)
+                            out.push("\n")
+                        }
+                        .Err(_) => {}
+                    }
+                }
+                _ => {}
+            }
+            .Ok(out)
+        }
+    }
+}
+
+pub fn parse_mode_octal(s: str) -> Option<u16> {
+    if s.is_empty() { return .None }
+    let i: u64 = 0
+    let val: u16 = 0u16
+    loop (i: u64 = 0, val: u16 = 0u16) {
+        if i >= s.len() { break .Some(val) }
+        let b = s.byte(i)
+        if b < 48u8 || b > 55u8 { return .None }
+        let d = (b - 48u8).to_u16()
+        val = (val * 8u16) + d
+        continue(i + 1, val)
+    }
+}
+
+pub fn chmod_octal(path: str, mode: u16) -> OpResult needs { std.sys.Fs, std.sys.Process } {
+    let p = normalize_path(path)
+    let oct = u16_octal_string(mode)
+    let cmd = std.sys.command("chmod")
+    cmd.args.push(oct)
+    cmd.args.push(p.clone())
+    let code: u8 = try { std.sys.Process.run(cmd)?; 0u8 } catch {
+        std.sys.IoError { .. } => 1u8,
+        std.sys.Nonzero { .. } => 2u8,
+    }
+    if code == 0u8 { op_ok(p) } else { op_err("chmod: falha ao alterar permissões") }
+}
+
+fn u16_octal_string(v: u16) -> str {
+    // produce like 755
+    let out = ""
+    let a = ((v >> 6u16) & 7u16).to_u64()
+    let b = ((v >> 3u16) & 7u16).to_u64()
+    let c = (v & 7u16).to_u64()
+    std.text.push_u64(mut out, a)
+    std.text.push_u64(mut out, b)
+    std.text.push_u64(mut out, c)
+    out
+}
+
+/// Small text preview (best effort, bounded).
+pub fn preview_text(path: str, max_lines: u64) -> str needs { std.sys.Fs } {
+    let p = normalize_path(path)
+    let st = try std.sys.Fs.stat(p.clone())
+    match st {
+        .Err(_) => { return "(sem prévia)" }
+        .Ok(info) => {
+            match info.kind {
+                .Dir => { return "(pasta)" }
+                _ => {}
+            }
+            if info.len > 65536 {
+                let s = "(arquivo grande, sem prévia textual)\nTamanho: "
+                s.push(format_size(info.len))
+                return s
+            }
+        }
+    }
+    let bytes = try std.sys.Fs.read(p)
+    match bytes {
+        .Err(_) => "(sem prévia)",
+        .Ok(bv) => {
+            let i: u64 = 0
+            loop (i: u64 = 0) {
+                if i >= bv.len() || i >= 512 { break }
+                let b = bv.byte(i)
+                if b == 0u8 { return "(arquivo binário)" }
+                continue(i + 1)
+            }
+            let text = try std.text.from_utf8(bv)
+            match text {
+                .Err(_) => "(não é texto UTF-8)",
+                .Ok(t) => {
+                    if t.is_empty() { return "(vazio)" }
+                    let out = ""
+                    let lines: u64 = 0
+                    let j: u64 = 0
+                    let start: u64 = 0
+                    loop (j: u64 = 0, start: u64 = 0, lines: u64 = 0) {
+                        if j >= t.len() { break (start, j, lines) }
+                        if lines >= max_lines { break (start, j, lines) }
+                        if t.byte(j) == 10u8 {
+                            let seg = t[start..j]
+                            out.push(seg.clone())
+                            out.push("\n")
+                            continue(j + 1, j + 1, lines + 1)
+                        }
+                        continue(j + 1, start, lines)
+                    }
+                    if out.is_empty() {
+                        let end = if t.len() > 4000 { 4000 } else { t.len() }
+                        let seg = t[0..end]
+                        return seg.clone()
+                    }
+                    out
+                }
+            }
+        }
+    }
+}
+
+/// Best-effort free space string for a path (uses df).
+pub fn free_space_for_path(path: str) -> str needs { std.sys.Process } {
+    let p = normalize_path(path)
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("df -Pk -- \"$1\" 2>/dev/null | awk 'NR==2{print $4}'")
+    cmd.args.push("sh")
+    cmd.args.push(p)
+    let stdout: str = try {
+        let o = std.sys.Process.run(cmd)?
+        o.stdout.clone()
+    } catch {
+        std.sys.IoError { .. } => "",
+        std.sys.Nonzero { .. } => "",
+    }
+    let s = stdout
+    let n = s.len()
+    let endv: u64 = n
+    let endv = loop (endv: u64 = endv) {
+        if endv == 0 { break 0u64 }
+        let b = s.byte(endv - 1)
+        if b == 10u8 || b == 13u8 || b == 32u8 || b == 9u8 { continue(endv - 1) }
+        break endv
+    }
+    let trimmed = if endv == 0u64 { "" } else { s[0..endv].clone() }
+    if trimmed.is_empty() { return "" }
+    let kib = parse_u64_simple(trimmed.clone())
+    if kib == 0 { return "" }
+    let msg = "Livre: "
+    msg.push(format_size(kib * 1024))
+    msg
+}
+
+fn parse_u64_simple(s: str) -> u64 {
+    let i: u64 = 0
+    let v: u64 = 0
+    loop (i: u64 = 0, v: u64 = 0) {
+        if i >= s.len() { break v }
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { break v }
+        v = (v * 10) + (b - 48u8).to_u64()
+        continue(i + 1, v)
+    }
+}

@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Blood Orca app icon">
+  <defs>
+    <linearGradient id="bg" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#5A2A35"/>
+      <stop offset="42%" stop-color="#351C23"/>
+      <stop offset="100%" stop-color="#1C1014"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.48" cy="0.42" r="0.65">
+      <stop offset="0%" stop-color="#D4344A" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#D4344A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="body" x1="0.25" y1="0.1" x2="0.72" y2="0.95">
+      <stop offset="0%" stop-color="#4A515C"/>
+      <stop offset="35%" stop-color="#2C323B"/>
+      <stop offset="100%" stop-color="#181C23"/>
+    </linearGradient>
+    <linearGradient id="body2" x1="0.2" y1="0.0" x2="0.7" y2="1">
+      <stop offset="0%" stop-color="#525965"/>
+      <stop offset="100%" stop-color="#1E232B"/>
+    </linearGradient>
+    <linearGradient id="bellyGrad" x1="0.3" y1="0.1" x2="0.65" y2="1">
+      <stop offset="0%" stop-color="#FBFCFD"/>
+      <stop offset="100%" stop-color="#D5DAE1"/>
+    </linearGradient>
+    <linearGradient id="patchGrad" x1="0.2" y1="0.2" x2="0.8" y2="0.9">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DCE1E8"/>
+    </linearGradient>
+    <filter id="softShadow" x="-8%" y="-6%" width="120%" height="130%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#000000" flood-opacity="0.40"/>
+    </filter>
+    <clipPath id="rrect">
+      <rect x="0" y="0" width="1024" height="1024" rx="228" ry="228"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#rrect)">
+    <!-- Background -->
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <rect width="1024" height="1024" fill="url(#glow)"/>
+
+    <!-- Subtle depth rings -->
+    <circle cx="512" cy="485" r="340" fill="none" stroke="#FFFFFF" stroke-opacity="0.022" stroke-width="1.5"/>
+    <circle cx="512" cy="485" r="440" fill="none" stroke="#FFFFFF" stroke-opacity="0.015" stroke-width="1.5"/>
+
+    <g filter="url(#softShadow)" transform="translate(0,-12)">
+      <!-- Tail flukes -->
+      <path d="M 724 562
+               C 766 536, 834 498, 900 490
+               C 876 522, 838 552, 796 576
+               C 838 600, 886 640, 916 682
+               C 854 672, 784 634, 738 598
+               C 724 586, 720 574, 724 562 Z"
+            fill="url(#body2)"/>
+
+      <!-- Pectoral fin -->
+      <path d="M 400 626
+               C 366 672, 326 732, 292 774
+               C 348 760, 418 718, 460 674
+               C 476 656, 474 634, 456 620
+               C 438 608, 416 612, 400 626 Z"
+            fill="#15181E"/>
+
+      <!-- Main body (single smooth silhouette) -->
+      <path d="M 200 544
+               C 176 510, 170 472, 184 432
+               C 204 378, 256 340, 330 326
+               C 418 308, 518 330, 600 394
+               C 656 436, 700 486, 738 532
+               C 752 550, 754 568, 744 586
+               C 722 626, 668 656, 606 668
+               C 542 680, 474 674, 414 658
+               C 362 644, 322 652, 286 672
+               C 248 692, 206 684, 192 654
+               C 180 628, 182 586, 200 544 Z"
+            fill="url(#body)"/>
+
+      <!-- Dorsal fin -->
+      <path d="M 468 350
+               C 494 294, 538 224, 580 170
+               C 588 226, 586 306, 570 368
+               C 562 400, 544 428, 518 448
+               C 496 424, 478 394, 468 350 Z"
+            fill="url(#body)"/>
+
+      <!-- Subtle body top highlight -->
+      <path d="M 248 388 C 302 348, 378 332, 454 342 C 516 350, 566 376, 604 410"
+            fill="none" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="2.5" stroke-linecap="round"/>
+
+      <!-- Belly -->
+      <path d="M 262 590
+               C 248 552, 262 512, 308 484
+               C 358 452, 430 450, 494 482
+               C 550 508, 590 548, 608 586
+               C 576 620, 522 640, 462 644
+               C 400 648, 350 662, 312 668
+               C 280 672, 264 648, 262 590 Z"
+            fill="url(#bellyGrad)"/>
+
+      <!-- Belly into tail base (smooth join) -->
+      <path d="M 594 592
+               C 628 614, 676 626, 718 614
+               C 700 636, 648 652, 598 646
+               C 572 642, 574 616, 594 592 Z"
+            fill="#E7EAEE"/>
+
+      <!-- White eye patch -->
+      <path d="M 304 438
+               C 334 412, 386 404, 430 420
+               C 466 434, 480 466, 466 498
+               C 450 532, 410 548, 370 540
+               C 330 532, 300 502, 292 468
+               C 288 454, 294 446, 304 438 Z"
+            fill="url(#patchGrad)"/>
+
+      <!-- Saddle patch -->
+      <path d="M 544 446
+               C 576 438, 614 452, 634 480
+               C 612 498, 578 504, 548 494
+               C 526 480, 526 458, 544 446 Z"
+            fill="#8A909A" fill-opacity="0.26"/>
+
+      <!-- Mouth line -->
+      <path d="M 188 508 C 230 554, 300 576, 376 562"
+            fill="none" stroke="#0B0D10" stroke-width="5" stroke-linecap="round"/>
+
+      <!-- Eye: blood red -->
+      <circle cx="354" cy="486" r="13.5" fill="#1A0A0D"/>
+      <circle cx="354" cy="486" r="9.8" fill="#B11226"/>
+      <circle cx="354" cy="486" r="6.5" fill="#D4233A"/>
+      <circle cx="357.5" cy="482.2" r="2.9" fill="#FFFFFF" fill-opacity="0.92"/>
+      <circle cx="350.8" cy="489.8" r="1.2" fill="#FFFFFF" fill-opacity="0.35"/>
+
+      <!-- Nostril hint -->
+      <path d="M 232 460 C 242 454, 254 454, 262 460" fill="none" stroke="#0B0D10" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.45"/>
+    </g>
+
+    <!-- Blood drop (Blood language mark shape) -->
+    <g transform="translate(0,-12)">
+      <!-- Exact Blood logo drop geometry, scaled and positioned -->
+      <g transform="translate(295, 608) scale(0.195) translate(-272.80, -229.24) scale(0.7706)">
+        <path d="M494.75 307.36a20 20 0 0 1 34.5 0L648.24 510a158 158 0 1 1-272.48 0Z" fill="#DC1F3A"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Icon border -->
+  <rect x="1" y="1" width="1022" height="1022" rx="227" ry="227"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2"/>
+</svg>

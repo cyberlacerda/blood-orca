@@ -1,0 +1,144 @@
+namespace dolphin
+
+@derive(std.Eq, Copy)
+pub enum UndoKind {
+    Rename,
+    Move,
+    Copy,
+    Mkdir,
+    Touch,
+    Trash,
+}
+
+pub struct UndoAction {
+    pub kind: UndoKind,
+    pub from_path: str,
+    pub to_path: str,
+}
+
+pub fn undo_action(kind: UndoKind, move from_path: str, move to_path: str) -> UndoAction {
+    UndoAction { kind: kind, from_path: from_path, to_path: to_path }
+}
+
+pub fn clone_undo(a: view UndoAction) -> UndoAction {
+    UndoAction {
+        kind: a.kind,
+        from_path: a.from_path.clone(),
+        to_path: a.to_path.clone(),
+    }
+}
+
+pub fn clone_undo_vec(xs: view Vec<UndoAction>) -> Vec<UndoAction> {
+    let out: Vec<UndoAction> = []
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= xs.len() { break out }
+        match xs.get_view(i) {
+            .Some(a) => { out.push(clone_undo(a)) }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn push_undo(move xs: Vec<UndoAction>, move a: UndoAction) -> Vec<UndoAction> {
+    let out = clone_undo_vec(xs)
+    out.push(a)
+    // keep bounded
+    if out.len() > 200 {
+        let trimmed: Vec<UndoAction> = []
+        let start = out.len() - 200
+        let i: u64 = start
+        loop (i: u64 = start) {
+            if i >= out.len() { break trimmed }
+            match out.get_view(i) {
+                .Some(it) => { trimmed.push(clone_undo(it)) }
+                .None => {}
+            }
+            continue(i + 1)
+        }
+        return trimmed
+    }
+    out
+}
+
+pub fn pop_undo(move xs: Vec<UndoAction>) -> (Vec<UndoAction>, Option<UndoAction>) {
+    if xs.len() == 0 {
+        return (clone_undo_vec(xs), .None)
+    }
+    let last = xs.len() - 1
+    let out: Vec<UndoAction> = []
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= xs.len() { break (out, .None) }
+        if i == last {
+            match xs.get_view(i) {
+                .Some(a) => { break (out, .Some(clone_undo(a))) }
+                .None => { break (out, .None) }
+            }
+        } else {
+            match xs.get_view(i) {
+                .Some(a) => { out.push(clone_undo(a)) }
+                .None => {}
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn apply_undo_action(a: view UndoAction) -> OpResult needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    match a.kind {
+        .Rename => {
+            move_path(a.to_path.clone(), a.from_path.clone())
+        }
+        .Move => {
+            move_path(a.to_path.clone(), a.from_path.clone())
+        }
+        .Copy => {
+            remove_any(a.to_path.clone())
+        }
+        .Mkdir => {
+            remove_tree(a.to_path.clone())
+        }
+        .Touch => {
+            remove_file(a.to_path.clone())
+        }
+        .Trash => {
+            let name = basename(a.to_path.clone())
+            let base = trash_base_dir()
+            let res = trash_restore_at(base, name)
+            if res.ok { op_ok(a.from_path.clone()) } else { res }
+        }
+    }
+}
+
+pub fn apply_redo_action(a: view UndoAction) -> OpResult needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    match a.kind {
+        .Rename => {
+            move_path(a.from_path.clone(), a.to_path.clone())
+        }
+        .Move => {
+            move_path(a.from_path.clone(), a.to_path.clone())
+        }
+        .Copy => {
+            // redo copy by copying source again if it still exists.
+            let ex = try std.sys.Fs.exists(a.from_path.clone())
+            let exists = match ex { .Ok(v) => v, .Err(_) => false }
+            if !exists || a.from_path.is_empty() {
+                return op_err("refazer cópia: origem indisponível")
+            }
+            copy_any(a.from_path.clone(), a.to_path.clone())
+        }
+        .Mkdir => {
+            make_dir(a.to_path.clone())
+        }
+        .Touch => {
+            let r = try std.sys.Fs.exists(a.to_path.clone())
+            let exists = match r { .Ok(v) => v, .Err(_) => false }
+            if exists { op_ok(a.to_path.clone()) } else { write_text_file(a.to_path.clone(), "") }
+        }
+        .Trash => {
+            trash_put(a.from_path.clone())
+        }
+    }
+}

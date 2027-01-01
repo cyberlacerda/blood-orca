@@ -1,0 +1,89 @@
+namespace dolphin
+
+pub struct SearchResult {
+    pub path: str,
+    pub name: str,
+    pub kind: EntryKind,
+    pub size: u64,
+}
+
+pub fn clone_search_result(r: view SearchResult) -> SearchResult {
+    SearchResult { path: r.path.clone(), name: r.name.clone(), kind: r.kind, size: r.size }
+}
+
+fn name_matches(name: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let nl = std.text.lower(name)
+    let ql = std.text.lower(needle)
+    nl.contains(ql)
+}
+
+/// Recursive name search (limited depth/count to stay responsive).
+pub fn search_dir(root: str, query: str, max_results: u64, max_depth: u64) -> Vec<SearchResult> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<SearchResult> = []
+    let stack: Vec<(str, u64)> = []
+    stack.push((normalize_path(root), 0))
+    loop {
+        if stack.len() == 0 { break }
+        if out.len() >= max_results { break }
+        let last = stack.len() - 1
+        let item = match stack.get_cloned(last) {
+            .Some(v) => v,
+            .None => { break }
+        }
+        // pop
+        let new_stack: Vec<(str, u64)> = []
+        let si: u64 = 0
+        loop (si: u64 = 0) {
+            if si >= last { break }
+            match stack.get_cloned(si) {
+                .Some(v) => { new_stack.push(v) }
+                .None => {}
+            }
+            continue(si + 1)
+        }
+        stack = new_stack
+
+        let dir = match item { (d, _) => d.clone() }
+        let depth = match item { (_, dd) => dd }
+
+        let listed = try std.sys.Fs.list(dir.clone())
+        match listed {
+            .Err(_) => { continue }
+            .Ok(entries) => {
+                let i: u64 = 0
+                loop (i: u64 = 0) {
+                    if i >= entries.len() { break }
+                    if out.len() >= max_results { break }
+                    match entries.get_view(i) {
+                        .Some(ent) => {
+                            let name = ent.name.clone()
+                            let full = join_path(dir.clone(), name.clone())
+                            let kind = kind_from_fs(ent.kind)
+                            if name_matches(name.clone(), query.clone()) {
+                                let size: u64 = 0
+                                let st = try std.sys.Fs.stat(full.clone())
+                                match st {
+                                    .Ok(sv) => { size = sv.len }
+                                    .Err(_) => {}
+                                }
+                                out.push(SearchResult { path: full.clone(), name: name.clone(), kind: kind, size: size })
+                            }
+                            // recurse into dirs
+                            let is_dir = match kind { .Dir => true, _ => false }
+                            if is_dir && depth < max_depth {
+                                // skip hidden dirs by default? keep simple: skip .git and trash internals
+                                if name != ".git" && name != "node_modules" && name != ".Trash" {
+                                    stack.push((full, depth + 1))
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                    continue(i + 1)
+                }
+            }
+        }
+    }
+    out
+}

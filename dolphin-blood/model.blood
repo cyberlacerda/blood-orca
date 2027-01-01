@@ -1,0 +1,302 @@
+namespace dolphin
+
+/// Kind of a filesystem entry (mirrors Dolphin's item categories at a basic level).
+@derive(std.Eq, Copy)
+pub enum EntryKind { Dir, File, Symlink, Other }
+
+impl std.Show for EntryKind {
+    fn show(x: EntryKind, mut s: str) {
+        match x {
+            .Dir => { s.push("dir") }
+            .File => { s.push("file") }
+            .Symlink => { s.push("link") }
+            .Other => { s.push("other") }
+        }
+    }
+}
+
+pub fn kind_from_fs(k: std.sys.FileKind) -> EntryKind {
+    match k {
+        .Dir => .Dir,
+        .File => .File,
+        .Symlink => .Symlink,
+        .Other => .Other,
+    }
+}
+
+pub fn kind_rank(k: EntryKind) -> u64 {
+    match k {
+        .Dir => 0,
+        .Symlink => 1,
+        .File => 2,
+        .Other => 3,
+    }
+}
+
+pub fn kind_label(k: EntryKind) -> str {
+    match k {
+        .Dir => "Pasta",
+        .File => "Arquivo",
+        .Symlink => "Link",
+        .Other => "Outro",
+    }
+}
+
+pub fn entry_kind_name(k: EntryKind, name: str) -> str {
+    match k {
+        .Dir => "Pasta",
+        .Symlink => "Link simbólico",
+        .Other => "Especial",
+        .File => file_kind_name(name),
+    }
+}
+
+fn file_kind_name(name: str) -> str {
+    let ext = extension(name)
+    if ext.is_empty() { return "Arquivo" }
+    if ext == "txt" || ext == "md" || ext == "rst" { return "Texto" }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "svg" || ext == "webp" { return "Imagem" }
+    if ext == "mp3" || ext == "ogg" || ext == "flac" || ext == "wav" || ext == "m4a" { return "Áudio" }
+    if ext == "mp4" || ext == "mkv" || ext == "webm" || ext == "avi" || ext == "mov" { return "Vídeo" }
+    if ext == "pdf" { return "Documento PDF" }
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "xz" || ext == "7z" || ext == "rar" { return "Arquivo compactado" }
+    if ext == "rs" || ext == "py" || ext == "js" || ext == "ts" || ext == "c" || ext == "h" || ext == "cpp" || ext == "go" || ext == "blood" { return "Código-fonte" }
+    if ext == "html" || ext == "css" || ext == "json" || ext == "toml" || ext == "yaml" || ext == "yml" || ext == "xml" { return "Texto/Markup" }
+    if ext == "sh" { return "Script" }
+    if ext == "desktop" { return "Atalho" }
+    "Arquivo"
+}
+
+/// Sort key for directory listings (Dolphin: Name/Size/Modified/Type).
+@derive(std.Eq, Copy)
+pub enum SortKey { Name, Size, Modified, Type }
+
+pub fn parse_sort_key(s: str) -> SortKey {
+    if s == "size" { return .Size }
+    if s == "modified" || s == "date" || s == "time" || s == "mtime" { return .Modified }
+    if s == "type" || s == "kind" || s == "ext" { return .Type }
+    .Name
+}
+
+pub fn sort_key_name(k: SortKey) -> str {
+    match k {
+        .Name => "name",
+        .Size => "size",
+        .Modified => "modified",
+        .Type => "type",
+    }
+}
+
+/// One visible file manager entry.
+pub struct Entry {
+    pub name: str,
+    pub path: str,
+    pub kind: EntryKind,
+    pub size: u64,
+    pub modified_ns: i64,
+    pub hidden: bool,
+}
+
+pub fn entry_is_dir(e: view Entry) -> bool {
+    match e.kind { .Dir => true, _ => false }
+}
+
+pub fn clone_entry(e: view Entry) -> Entry {
+    Entry {
+        name: e.name.clone(),
+        path: e.path.clone(),
+        kind: e.kind,
+        size: e.size,
+        modified_ns: e.modified_ns,
+        hidden: e.hidden,
+    }
+}
+
+fn cmp_str(a: str, b: str) -> Ordering {
+    let al = a.len()
+    let bl = b.len()
+    let n = if bl < al { bl } else { al }
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab < bb { return .Less }
+        if ab > bb { return .Greater }
+        continue(i + 1)
+    }
+    if al < bl { return .Less }
+    if al > bl { return .Greater }
+    .Equal
+}
+
+fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+fn cmp_i64(a: i64, b: i64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+fn lower_ascii_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn cmp_str_nocase(a: str, b: str) -> Ordering {
+    let al = a.len()
+    let bl = b.len()
+    let n = if bl < al { bl } else { al }
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let ab = lower_ascii_byte(a.byte(i))
+        let bb = lower_ascii_byte(b.byte(i))
+        if ab < bb { return .Less }
+        if ab > bb { return .Greater }
+        continue(i + 1)
+    }
+    if al < bl { return .Less }
+    if al > bl { return .Greater }
+    .Equal
+}
+
+fn entry_less(a: view Entry, b: view Entry, key: SortKey, ascending: bool, dirs_first: bool) -> bool {
+    if dirs_first {
+        let ad = entry_is_dir(a)
+        let bd = entry_is_dir(b)
+        if ad && !bd { return true }
+        if !ad && bd { return false }
+    }
+
+    let ord = match key {
+        .Name => cmp_str_nocase(a.name, b.name),
+        .Size => cmp_u64(a.size, b.size),
+        .Modified => cmp_i64(a.modified_ns, b.modified_ns),
+        .Type => {
+            let ka = kind_rank(a.kind)
+            let kb = kind_rank(b.kind)
+            let ko = cmp_u64(ka, kb)
+            match ko {
+                .Equal => cmp_str_nocase(extension(a.name), extension(b.name)),
+                .Less => Ordering.Less,
+                .Greater => Ordering.Greater,
+            }
+        }
+    }
+
+    // tie-break by name (case-insensitive, then case-sensitive)
+    let ord2 = match ord {
+        .Equal => {
+            let n2 = cmp_str_nocase(a.name, b.name)
+            match n2 {
+                .Equal => cmp_str(a.name, b.name),
+                _ => n2,
+            }
+        }
+        _ => ord,
+    }
+
+    let is_less = match ord2 { .Less => true, _ => false }
+    if ascending { is_less } else { match ord2 { .Greater => true, _ => false } }
+}
+
+/// Sort entries (optionally dirs first, then key). Stable-ish insertion sort.
+pub fn sort_entries(move entries: Vec<Entry>, key: SortKey, ascending: bool, dirs_first: bool) -> Vec<Entry> {
+    let sorted = entries
+    let n = sorted.len()
+    let i: u64 = 1
+    loop (i: u64 = 1) {
+        if i >= n { break }
+        let j: u64 = i
+        loop (j: u64 = j) {
+            if j == 0 { break }
+            let prev = j - 1
+            let should = match sorted.get_view(prev) {
+                .Some(a) => match sorted.get_view(j) {
+                    .Some(b) => entry_less(b, a, key, ascending, dirs_first),
+                    .None => false,
+                },
+                .None => false,
+            }
+            if !should { break }
+            let tmp: Vec<Entry> = []
+            let k: u64 = 0
+            loop (k: u64 = 0) {
+                if k >= sorted.len() { break }
+                if k == prev {
+                    match sorted.get_view(j) {
+                        .Some(v) => { tmp.push(clone_entry(v)) }
+                        .None => {}
+                    }
+                } else if k == j {
+                    match sorted.get_view(prev) {
+                        .Some(v) => { tmp.push(clone_entry(v)) }
+                        .None => {}
+                    }
+                } else {
+                    match sorted.get_view(k) {
+                        .Some(v) => { tmp.push(clone_entry(v)) }
+                        .None => {}
+                    }
+                }
+                continue(k + 1)
+            }
+            sorted = tmp
+            continue(j - 1)
+        }
+        continue(i + 1)
+    }
+    sorted
+}
+
+pub fn filter_entries(entries: view Vec<Entry>, query: str, show_hidden: bool) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let has_query = !query.is_empty()
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i >= entries.len() { break out }
+        match entries.get_view(i) {
+            .Some(e) => {
+                if !show_hidden && e.hidden {
+                    continue(i + 1)
+                }
+                if has_query {
+                    if !name_contains_nocase(e.name, query) {
+                        continue(i + 1)
+                    }
+                }
+                out.push(clone_entry(e))
+            }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+}
+
+fn name_contains_nocase(name: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let nlen = name.len()
+    let hlen = needle.len()
+    if hlen > nlen { return false }
+    let i: u64 = 0
+    loop (i: u64 = 0) {
+        if i + hlen > nlen { break false }
+        if matches_at_nocase(name, needle, i) { break true }
+        continue(i + 1)
+    }
+}
+
+fn matches_at_nocase(name: str, needle: str, start: u64) -> bool {
+    let j: u64 = 0
+    loop (j: u64 = 0) {
+        if j >= needle.len() { break true }
+        let a = lower_ascii_byte(name.byte(start + j))
+        let b = lower_ascii_byte(needle.byte(j))
+        if a != b { break false }
+        continue(j + 1)
+    }
+}

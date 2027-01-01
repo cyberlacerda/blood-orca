@@ -1,0 +1,8 @@
+Package {
+    name: "dolphin"
+    version: "0.3.0"
+    entry: "dolphin.main"
+    ffi: Ffi {}
+    deps: []
+    grants: []
+}

@@ -1,0 +1,18 @@
+namespace dolphin
+
+test "search finds matching names" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/sub")?
+        std.sys.write_text("/r/hello.txt", "a")?
+        std.sys.write_text("/r/sub/world.txt", "b")?
+        std.sys.write_text("/r/sub/notes.md", "c")?
+        let r = search_dir("/r", "world", 50, 5)?
+        assert r.len() == 1
+        match r.get_view(0) {
+            .Some(it) => {
+                assert it.name == "world.txt"
+            }
+            .None => { assert false }
+        }
+    }
+}

@@ -1,0 +1,117 @@
+namespace dolphin
+
+test "ops unique_name and copy" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/tmpd")?
+        std.sys.write_text("/tmpd/a.txt", "hello")?
+        let n = unique_name("/tmpd", "a.txt")
+        assert n == "a (1).txt"
+
+        let r = make_dir("/tmpd/sub")
+        assert r.ok == true
+
+        let c = copy_file_path("/tmpd/a.txt", "/tmpd/b.txt")
+        assert c.ok == true
+
+        let rt = read_text_file("/tmpd/b.txt")
+        match rt {
+            .Ok(s) => { assert s == "hello" }
+            .Err(_) => { assert false }
+        }
+
+        let mv = rename_path("/tmpd/b.txt", "/tmpd/c.txt")
+        assert mv.ok == true
+        let ex = std.sys.Fs.exists("/tmpd/b.txt")?
+        assert ex == false
+        let ex2 = std.sys.Fs.exists("/tmpd/c.txt")?
+        assert ex2 == true
+
+        let cp = copy_into("/tmpd/a.txt", "/tmpd/sub")
+        assert cp.ok == true
+        let ex3 = std.sys.Fs.exists("/tmpd/sub/a.txt")?
+        assert ex3 == true
+    }
+}
+
+test "places defaults" {
+    let ps = default_places("/home/marcell")
+    assert ps.len() == 9
+    match ps.get_view(0) {
+        .Some(p) => {
+            assert p.name == "Pasta Pessoal"
+            assert p.path == "/home/marcell"
+        }
+        .None => { assert false }
+    }
+    match ps.get_view(7) {
+        .Some(p) => {
+            assert p.name == "Lixeira"
+            assert p.path == "/home/marcell/.local/share/Trash/files"
+        }
+        .None => { assert false }
+    }
+    match ps.get_view(8) {
+        .Some(p) => {
+            assert p.name == "Raiz"
+            assert p.path == "/"
+        }
+        .None => { assert false }
+    }
+}
+
+test "copy into keeps unique name" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.make_dir_all("/b")?
+        std.sys.write_text("/a/x.txt", "one")?
+        std.sys.write_text("/b/x.txt", "old")?
+        let r = copy_into("/a/x.txt", "/b")
+        assert r.ok == true
+        let e1 = std.sys.Fs.exists("/b/x.txt")?
+        let e2 = std.sys.Fs.exists("/b/x (1).txt")?
+        assert e1 == true
+        assert e2 == true
+    }
+}
+
+test "move_into conflict gets unique name" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.make_dir_all("/b")?
+        std.sys.write_text("/a/x.txt", "one")?
+        std.sys.write_text("/b/x.txt", "old")?
+        let r = move_into("/a/x.txt", "/b")
+        assert r.ok == true
+        let e1 = std.sys.Fs.exists("/b/x.txt")?
+        let e2 = std.sys.Fs.exists("/b/x (1).txt")?
+        let oldf = std.sys.Fs.exists("/a/x.txt")?
+        assert e1 == true
+        assert e2 == true
+        assert oldf == false
+    }
+}
+
+test "remove_any and mkdir idempotent" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x/y")?
+        std.sys.write_text("/x/y/f.txt", "ok")?
+        let r1 = remove_any("/x/y")
+        assert r1.ok == true
+        let ex = std.sys.Fs.exists("/x/y")?
+        assert ex == false
+
+        let m1 = make_dir("/z")
+        let m2 = make_dir("/z")
+        assert m1.ok == true
+        assert m2.ok == true
+    }
+}
+
+test "copy refuses self copy" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.txt", "x")?
+        let r = copy_any("/a.txt", "/a.txt")
+        assert r.ok == false
+    }
+}
+

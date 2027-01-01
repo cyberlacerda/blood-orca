@@ -1,0 +1,55 @@
+namespace dolphin
+
+test "sort entries dirs first name" {
+    let entries: Vec<Entry> = []
+    entries.push(Entry { name: "b.txt", path: "/b.txt", kind: .File, size: 10, modified_ns: 2, hidden: false })
+    entries.push(Entry { name: "A_dir", path: "/A_dir", kind: .Dir, size: 0, modified_ns: 1, hidden: false })
+    entries.push(Entry { name: "a.txt", path: "/a.txt", kind: .File, size: 20, modified_ns: 3, hidden: false })
+    let sorted = sort_entries(move entries, .Name, true, true)
+    match sorted.get_view(0) {
+        .Some(e) => { assert e.name == "A_dir" }
+        .None => { assert false }
+    }
+    match sorted.get_view(1) {
+        .Some(e) => { assert e.name == "a.txt" }
+        .None => { assert false }
+    }
+    match sorted.get_view(2) {
+        .Some(e) => { assert e.name == "b.txt" }
+        .None => { assert false }
+    }
+}
+
+test "filter entries by name and hidden" {
+    let entries: Vec<Entry> = []
+    entries.push(Entry { name: ".secret", path: "/.secret", kind: .File, size: 1, modified_ns: 0, hidden: true })
+    entries.push(Entry { name: "notes.txt", path: "/notes.txt", kind: .File, size: 1, modified_ns: 0, hidden: false })
+    entries.push(Entry { name: "image.png", path: "/image.png", kind: .File, size: 1, modified_ns: 0, hidden: false })
+    let f = filter_entries(entries, "note", false)
+    assert f.len() == 1
+    match f.get_view(0) {
+        .Some(e) => { assert e.name == "notes.txt" }
+        .None => { assert false }
+    }
+    let all = filter_entries(entries, "", true)
+    assert all.len() == 3
+}
+
+test "tab navigation state" {
+    let t = tab_new("/home")
+    let t2 = tab_go(t, "/home/marcell")
+    let t3 = tab_go(t2, "/tmp")
+    assert t3.path == "/tmp"
+    let t4 = tab_back(t3)
+    assert t4.path == "/home/marcell"
+    let t5 = tab_forward(t4)
+    assert t5.path == "/tmp"
+    let t6 = tab_up(t5)
+    assert t6.path == "/"
+}
+
+test "expand tilde" {
+    assert expand_tilde("~", "/home/u") == "/home/u"
+    assert expand_tilde("~/docs", "/home/u") == "/home/u/docs"
+    assert expand_tilde("/x", "/home/u") == "/x"
+}

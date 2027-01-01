@@ -1,0 +1,469 @@
+namespace dolphin
+
+/// Freedesktop Trash item record.
+pub struct TrashItem {
+    pub name: str,        // file name inside Trash/files
+    pub orig_path: str,   // original absolute path
+    pub deleted_at: str,  // ISO-ish string as stored
+    pub info_path: str,   // full path to .trashinfo
+    pub file_path: str,   // full path to Trash/files/<name>
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+pub fn clone_trash_item(t: view TrashItem) -> TrashItem {
+    TrashItem {
+        name: t.name.clone(),
+        orig_path: t.orig_path.clone(),
+        deleted_at: t.deleted_at.clone(),
+        info_path: t.info_path.clone(),
+        file_path: t.file_path.clone(),
+        is_dir: t.is_dir,
+        size: t.size,
+    }
+}
+
+fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => { if v.is_empty() { fallback } else { v } }
+        .None => fallback,
+    }
+}
+
+/// XDG data home (default ~/.local/share).
+pub fn xdg_data_home() -> str needs { std.sys.Env } {
+    let xdg = env_or("XDG_DATA_HOME", "")
+    if !xdg.is_empty() {
+        return normalize_path(xdg)
+    }
+    let home = home_dir()
+    join_path(join_path(home, ".local"), "share")
+}
+
+/// Home trash base dir (XDG spec).
+pub fn trash_base_dir() -> str needs { std.sys.Env } {
+    join_path(xdg_data_home(), "Trash")
+}
+
+pub fn trash_files_dir() -> str needs { std.sys.Env } {
+    join_path(trash_base_dir(), "files")
+}
+
+pub fn trash_info_dir() -> str needs { std.sys.Env } {
+    join_path(trash_base_dir(), "info")
+}
+
+pub fn trash_files_dir_at(base: str) -> str {
+    join_path(base, "files")
+}
+
+pub fn trash_info_dir_at(base: str) -> str {
+    join_path(base, "info")
+}
+
+fn ensure_trash_dirs_at(base: str) -> Result<bool, OpResult> needs { std.sys.Fs } {
+    let files = trash_files_dir_at(base.clone())
+    let info = trash_info_dir_at(base)
+    let r1 = make_dir(files)
+    if !r1.ok { return .Err(r1) }
+    let r2 = make_dir(info)
+    if !r2.ok { return .Err(r2) }
+    .Ok(true)
+}
+
+fn is_hex_digit(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)
+}
+
+fn hex_val(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 65u8 && b <= 70u8 { return (b - 65u8) + 10u8 }
+    if b >= 97u8 && b <= 102u8 { return (b - 97u8) + 10u8 }
+    0u8
+}
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 65u8 + (v - 10u8) }
+}
+
+fn ascii_byte_to_str(b: u8) -> str {
+    let bytes: Vec<u8> = []
+    bytes.push(b)
+    let r = try std.text.from_utf8(bytes)
+    match r {
+        .Ok(v) => v,
+        .Err(_) => "",
+    }
+}
+
+/// Percent-encode path bytes for trashinfo (minimal safe set).
+pub fn percent_encode(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if i >= n { break out }
+        let b = s.byte(i)
+        // keep unreserved + '/' '.' '_' '-' ':'
+        let keep = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8)
+            || b == 47u8 || b == 46u8 || b == 95u8 || b == 45u8 || b == 58u8
+        if keep {
+            let ch = s[i..(i + 1)]
+            out.push(ch.clone())
+        } else {
+            out.push("%")
+            out.push(ascii_byte_to_str(hex_digit((b >> 4) & 15u8)))
+            out.push(ascii_byte_to_str(hex_digit(b & 15u8)))
+        }
+        continue(i + 1)
+    }
+}
+
+/// Decode percent-encoded string (for trashinfo Path).
+pub fn percent_decode(s: str) -> str {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b = s.byte(i)
+        if b == 37u8 && i + 2 < n {
+            let h1 = s.byte(i + 1)
+            let h2 = s.byte(i + 2)
+            if is_hex_digit(h1) && is_hex_digit(h2) {
+                let v = (hex_val(h1) * 16u8) + hex_val(h2)
+                bytes.push(v)
+                continue(i + 3)
+            }
+        }
+        bytes.push(b)
+        continue(i + 1)
+    }
+    let r = try std.text.from_utf8(bytes)
+    match r {
+        .Ok(v) => v,
+        .Err(_) => s.clone(),
+    }
+}
+
+fn month_num(m: std.time.Month) -> u8 {
+    m
+}
+
+fn push_u8_pad2(mut out: str, v: u8) {
+    if v < 10u8 { out.push("0") }
+    std.text.push_u64(mut out, v.to_u64())
+}
+
+fn push_u32_pad4(mut out: str, v: i32) {
+    let n: i64 = 0
+    if v < 0 {
+        out.push("-")
+        n = 0 - (v.to_i64())
+    } else {
+        n = v.to_i64()
+    }
+    if n < 10 { out.push("000") }
+    else if n < 100 { out.push("00") }
+    else if n < 1000 { out.push("0") }
+    std.text.push_i64(mut out, n)
+}
+
+pub fn format_deleted_at(ts: std.time.Timestamp) -> str {
+    let dt = std.time.utc(ts)
+    let out = ""
+    push_u32_pad4(mut out, dt.date.year)
+    out.push("-")
+    push_u8_pad2(mut out, month_num(dt.date.month))
+    out.push("-")
+    push_u8_pad2(mut out, dt.date.day)
+    out.push("T")
+    push_u8_pad2(mut out, dt.time.hour)
+    out.push(":")
+    push_u8_pad2(mut out, dt.time.minute)
+    out.push(":")
+    push_u8_pad2(mut out, dt.time.second)
+    out
+}
+
+fn now_deleted_at() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let ts = std.time.Timestamp { ns: ns }
+    format_deleted_at(ts)
+}
+
+/// Build .trashinfo content.
+pub fn make_trashinfo(orig_path: str, deleted_at: str) -> str {
+    let out = "[Trash Info]\n"
+    out.push("Path=")
+    out.push(percent_encode(orig_path))
+    out.push("\n")
+    out.push("DeletionDate=")
+    out.push(deleted_at)
+    out.push("\n")
+    out
+}
+
+/// Parse a .trashinfo content. Returns (orig_path, deleted_at).
+pub fn parse_trashinfo(text: str) -> (str, str) {
+    let path = ""
+    let date = ""
+    let start: u64 = 0
+    let n = text.len()
+    loop (start: u64 = 0) {
+        if start >= n { break (path, date) }
+        let end = loop (end: u64 = start) {
+            if end >= n { break end }
+            if text.byte(end) == 10u8 { break end }
+            continue(end + 1)
+        }
+        let line = if end > start {
+            let slice = text[start..end]
+            let s = slice.clone()
+            if s.len() > 0 && s.byte(s.len() - 1) == 13u8 {
+                let t = s[0..(s.len() - 1)]
+                t.clone()
+            } else {
+                s
+            }
+        } else { "" }
+
+        if line.starts_with("Path=") {
+            let v = line[5..line.len()]
+            path = percent_decode(v.clone())
+        } else if line.starts_with("DeletionDate=") {
+            let v = line[13..line.len()]
+            date = v.clone()
+        }
+
+        if end >= n { break (path, date) }
+        continue(end + 1)
+    }
+}
+
+fn trash_name_for(base: str, wanted: str) -> str needs { std.sys.Fs } {
+    let files = trash_files_dir_at(base.clone())
+    let info = trash_info_dir_at(base)
+    let candidate = wanted.clone()
+    let fpath = join_path(files.clone(), candidate.clone())
+    let ipath = join_path(info.clone(), candidate.clone())
+    let ipath2 = ipath
+    ipath2.push(".trashinfo")
+    let exists = path_exists(fpath) || path_exists(ipath2)
+    if !exists { return candidate }
+
+    let stem_name = stem(wanted.clone())
+    let ext = extension(wanted.clone())
+    let n: u64 = 1
+    loop (n: u64 = 1) {
+        let name = make_copy_name(stem_name.clone(), ext.clone(), n)
+        let f = join_path(files.clone(), name.clone())
+        let i = join_path(info.clone(), name.clone())
+        i.push(".trashinfo")
+        if !path_exists(f) && !path_exists(i) { break name }
+        if n > 99999 { break name }
+        continue(n + 1)
+    }
+}
+
+/// Move a path to trash (freedesktop home trash). Returns the trash file path.
+pub fn trash_put_at(base: str, path: str) -> OpResult needs { std.sys.Fs, std.sys.Clock } {
+    let ensured = ensure_trash_dirs_at(base.clone())
+    match ensured {
+        .Err(e) => { return e }
+        .Ok(_) => {}
+    }
+
+    let src = normalize_path(path)
+    if src == "/" || src == "." {
+        return op_err("lixeira: não é seguro mover este caminho")
+    }
+
+    // get absolute-ish path for orig
+    let orig = src.clone()
+    let orig_abs = if is_absolute_path(orig.clone()) { orig } else {
+        // best effort: keep as-is (caller should pass absolute/normalized)
+        orig
+    }
+
+    let name = basename(src.clone())
+    if name.is_empty() || name == "/" || name == "." {
+        return op_err("lixeira: nome inválido")
+    }
+
+    let trash_name = trash_name_for(base.clone(), name)
+    let files = trash_files_dir_at(base.clone())
+    let info = trash_info_dir_at(base.clone())
+    let dest = join_path(files, trash_name.clone())
+    let info_path = join_path(info, trash_name.clone())
+    info_path.push(".trashinfo")
+
+    // write info first? spec allows either; safer to write info then move
+    let deleted_at = now_deleted_at()
+    let content = make_trashinfo(orig_abs, deleted_at)
+    let wr = write_text_file(info_path.clone(), content)
+    if !wr.ok { return wr }
+
+    let mv = rename_path(src.clone(), dest.clone())
+    if mv.ok {
+        return op_ok(dest)
+    }
+
+    // fallback: copy+remove (cross-device)
+    let cp = copy_any(src.clone(), dest.clone())
+    if !cp.ok {
+        // cleanup info
+        let _ = remove_file(info_path)
+        return cp
+    }
+    let rm = remove_any(src.clone())
+    if !rm.ok {
+        return op_err("lixeira: copiado, mas falhou ao remover original")
+    }
+    op_ok(dest)
+}
+
+/// Convenience: use XDG home trash.
+pub fn trash_put(path: str) -> OpResult needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let base = trash_base_dir()
+    trash_put_at(base, path)
+}
+
+/// List trash items from a trash base dir.
+pub fn trash_list_at(base: str) -> Vec<TrashItem> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info_dir = trash_info_dir_at(base.clone())
+    let files_dir = trash_files_dir_at(base)
+    let listed = try std.sys.Fs.list(info_dir.clone())
+    let out: Vec<TrashItem> = []
+    match listed {
+        .Err(_) => { return out }
+        .Ok(entries) => {
+            let i: u64 = 0
+            loop (i: u64 = 0) {
+                if i >= entries.len() { break out }
+                match entries.get_view(i) {
+                    .Some(ent) => {
+                        let name = ent.name.clone()
+                        if !name.ends_with(".trashinfo") {
+                            continue(i + 1)
+                        }
+                        let ipath = join_path(info_dir.clone(), name.clone())
+                        let txt = try std.sys.Fs.read(ipath.clone())
+                        match txt {
+                            .Err(_) => { continue(i + 1) }
+                            .Ok(bytes) => {
+                                let decoded = try std.text.from_utf8(bytes)
+                                let t = match decoded { .Ok(s) => s, .Err(_) => { continue(i + 1) } };
+                                let parsed = parse_trashinfo(t)
+                                match parsed {
+                                    (orig, deleted_at) => {
+                                        let base_name = name[0..(name.len() - 10)]
+                                        let base_name = base_name.clone()
+                                        let fpath = join_path(files_dir.clone(), base_name.clone())
+                                        let st = try std.sys.Fs.stat(fpath.clone())
+                                        let is_dir = match st {
+                                            .Ok(sv) => match sv.kind { .Dir => true, _ => false },
+                                            .Err(_) => false,
+                                        }
+                                        let size = match st {
+                                            .Ok(sv) => sv.len,
+                                            .Err(_) => 0,
+                                        }
+                                        out.push(TrashItem {
+                                            name: base_name,
+                                            orig_path: orig,
+                                            deleted_at: deleted_at,
+                                            info_path: ipath,
+                                            file_path: fpath,
+                                            is_dir: is_dir,
+                                            size: size,
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                continue(i + 1)
+            }
+        }
+    }
+}
+
+/// Restore a trash item by its base name.
+pub fn trash_restore_at(base: str, item_name: str) -> OpResult needs { std.sys.Fs } {
+    let files_dir = trash_files_dir_at(base.clone())
+    let info_dir = trash_info_dir_at(base)
+    let info_name = ""
+    info_name.push(item_name.clone())
+    info_name.push(".trashinfo")
+    let info_path = join_path(info_dir, info_name)
+    let file_path = join_path(files_dir, item_name.clone())
+
+    let txt = try std.sys.Fs.read(info_path.clone())
+    match txt {
+        .Err(e) => { return op_fail("restaurar", item_name, e) }
+        .Ok(bytes) => {
+            let decoded = try std.text.from_utf8(bytes)
+            match decoded {
+                .Err(_) => { return op_err("restaurar: metadados inválidos") }
+                .Ok(t) => {
+            let parsed = parse_trashinfo(t)
+            match parsed {
+                (orig, _) => {
+                    if orig.is_empty() { return op_err("restaurar: caminho original inválido") }
+                    let parent = match parent_path(orig.clone()) { .Some(p) => p, .None => "/" }
+                    let _ = try std.sys.Fs.make_dir_all(parent)
+                    // avoid overwrite
+                    let dest = if path_exists(orig.clone()) {
+                        let par = match parent_path(orig.clone()) { .Some(p) => p, .None => "/" }
+                        join_path(par.clone(), unique_name(par, basename(orig.clone())))
+                    } else { orig.clone() }
+                    let mv = rename_path(file_path.clone(), dest.clone())
+                    if !mv.ok {
+                        let cp = copy_any(file_path.clone(), dest.clone())
+                        if !cp.ok { return cp }
+                        let _ = remove_any(file_path)
+                    }
+                    let _ = remove_file(info_path)
+                    op_ok(dest)
+                }
+            }
+                }
+            }
+        }
+    }
+}
+
+/// Permanently delete a trashed item.
+pub fn trash_delete_at(base: str, item_name: str) -> OpResult needs { std.sys.Fs } {
+    let files_dir = trash_files_dir_at(base.clone())
+    let info_dir = trash_info_dir_at(base)
+    let file_path = join_path(files_dir, item_name.clone())
+    let info_name = ""
+    info_name.push(item_name)
+    info_name.push(".trashinfo")
+    let info_path = join_path(info_dir, info_name)
+
+    let exists_file = path_exists(file_path.clone())
+    let exists_info = path_exists(info_path.clone())
+    if !exists_file && !exists_info {
+        return op_err("lixeira: item não encontrado")
+    }
+
+    let r1 = if exists_file { remove_any(file_path) } else { op_ok("") }
+    let r2 = if exists_info { remove_file(info_path) } else { op_ok("") }
+    if r1.ok && r2.ok { op_ok(item_name.clone()) } else if !r1.ok { r1 } else { r2 }
+}
+
+/// Empty trash.
+pub fn trash_empty_at(base: str) -> OpResult needs { std.sys.Fs } {
+    let files_dir = trash_files_dir_at(base.clone())
+    let info_dir = trash_info_dir_at(base)
+    let a = remove_tree(files_dir.clone())
+    let b = remove_tree(info_dir.clone())
+    let _ = make_dir(files_dir)
+    let _ = make_dir(info_dir)
+    if a.ok || b.ok { op_ok(base.clone()) } else { a }
+}

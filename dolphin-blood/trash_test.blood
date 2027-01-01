@@ -1,0 +1,62 @@
+namespace dolphin
+
+test "trashinfo encode decode roundtrip" {
+    let p = "/home/marcell/Meus Arquivos/olá.txt"
+    let info = make_trashinfo(p, "2026-04-01T10:20:30")
+    let parsed = parse_trashinfo(info)
+    match parsed {
+        (orig, date) => {
+            assert orig == p
+            assert date == "2026-04-01T10:20:30"
+        }
+    }
+}
+
+test "trash put and list" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/u/docs")?
+        std.sys.write_text("/home/u/docs/a.txt", "hello")?
+        let r = trash_put_at("/trash", "/home/u/docs/a.txt")
+        assert r.ok == true
+        let exists_old = std.sys.Fs.exists("/home/u/docs/a.txt")?
+        assert exists_old == false
+        let exists_new = std.sys.Fs.exists("/trash/files/a.txt")?
+        assert exists_new == true
+        let info = std.sys.Fs.read_text("/trash/info/a.txt.trashinfo")?
+        let parsed = parse_trashinfo(info)
+        match parsed {
+            (orig, _) => { assert orig == "/home/u/docs/a.txt" }
+        }
+    }
+}
+
+test "trash restore" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/u/docs")?
+        std.sys.write_text("/home/u/docs/a.txt", "hello")?
+        let r = trash_put_at("/trash", "/home/u/docs/a.txt")
+        assert r.ok == true
+        let rs = trash_restore_at("/trash", "a.txt")
+        assert rs.ok == true
+        let back = std.sys.Fs.exists("/home/u/docs/a.txt")?
+        assert back == true
+        let gone = std.sys.Fs.exists("/trash/files/a.txt")?
+        assert gone == false
+    }
+}
+
+test "trash name collision" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/u/docs")?
+        std.sys.write_text("/home/u/docs/a.txt", "one")?
+        let r1 = trash_put_at("/trash", "/home/u/docs/a.txt")
+        assert r1.ok == true
+        std.sys.write_text("/home/u/docs/a.txt", "two")?
+        let r2 = trash_put_at("/trash", "/home/u/docs/a.txt")
+        assert r2.ok == true
+        let e1 = std.sys.Fs.exists("/trash/files/a.txt")?
+        let e2 = std.sys.Fs.exists("/trash/files/a (1).txt")?
+        assert e1 == true
+        assert e2 == true
+    }
+}
